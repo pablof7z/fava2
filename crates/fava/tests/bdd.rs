@@ -324,7 +324,7 @@ impl W {
             event: Arc::new(event),
             relays: relays.into_iter().collect(),
         };
-        self.cache().write(&EventChange {
+        self.cache().write(&[EventChange {
             event: Some(record),
             intended_relays: BTreeSet::new(),
             intended_relays_changed: false,
@@ -332,7 +332,7 @@ impl W {
             replaces: Vec::new(),
             deletes: Vec::new(),
             mark_deleted: Vec::new(),
-        });
+        }]);
     }
 
     fn collected_contents(&self) -> BTreeSet<String> {

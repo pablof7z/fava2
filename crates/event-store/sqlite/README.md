@@ -27,9 +27,9 @@ expiry and relay admission.
 
 ## Write event contributions
 
-`StoreBackend::write(&EventChange)` stores the change's event, sets the coordinate pointer
-`pointer(change)`, applies `change.mark_deleted` and hard-deletes `change.deletes` and
-`change.replaces` in one transaction. It returns after that transaction completes.
+`StoreBackend::write(&[EventChange])` applies the changes in order in one transaction. It stores
+each change's event, sets its coordinate pointer, applies `change.mark_deleted` and hard-deletes
+`change.deletes` and `change.replaces`. It returns after that transaction completes.
 `StoreBackend::stop(stopped, unmark)` hard-deletes the stopped event, clears the supplied markers
 and clears the coordinate's pointer only if the pointer names `stopped`.
 
@@ -54,10 +54,10 @@ let record = EventWithRelays {
     event: Arc::clone(&event),
     relays: [relay].into(),
 };
-backend.write(&EventChange {
+backend.write(&[EventChange {
     event: Some(record),
     ..Default::default()
-})?;
+}])?;
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
@@ -87,7 +87,7 @@ set matches nothing.
 # let author = TestAccount::new("author").public_key();
 # let event = EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("hello").finalize(author).unwrap();
 # let id = event.id;
-# backend.write(&EventChange { event: Some(EventWithRelays { event: Arc::new(event), relays: Default::default() }), ..Default::default() })?;
+# backend.write(&[EventChange { event: Some(EventWithRelays { event: Arc::new(event), relays: Default::default() }), ..Default::default() }])?;
 for record in backend.read(&[FilterSnapshot::new().id(id)])? {
     println!("{}: {}", record.id(), record.event.content);
 }

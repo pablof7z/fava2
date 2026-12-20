@@ -139,7 +139,7 @@ impl EventCache for TestCache {
     fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl> {
         self.store.intended_relays(id)
     }
-    fn write(&self, change: &EventChange) {
+    fn write(&self, change: &[EventChange]) {
         self.store.write(change);
     }
     fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) {
@@ -253,10 +253,10 @@ impl Source {
 
     /// Stores `record` without any change reaching the observations.
     pub(super) fn store(&self, record: EventWithRelays) {
-        self.cache.write(&EventChange {
+        self.cache.write(&[EventChange {
             event: Some(record),
             ..Default::default()
-        });
+        }]);
     }
 
     /// Hides every stored record from later reads, as if the cache had evicted them.

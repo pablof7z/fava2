@@ -52,7 +52,7 @@ struct FailingBackend;
 impl StoreBackend for FailingBackend {
     type Error = SimulatedError;
 
-    fn write(&self, _change: &EventChange) -> Result<(), Self::Error> {
+    fn write(&self, _changes: &[EventChange]) -> Result<(), Self::Error> {
         Err(SimulatedError)
     }
 
@@ -88,8 +88,8 @@ struct GatedReadBackend {
 impl StoreBackend for GatedReadBackend {
     type Error = std::convert::Infallible;
 
-    fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
-        self.inner.write(change)
+    fn write(&self, changes: &[EventChange]) -> Result<(), Self::Error> {
+        self.inner.write(changes)
     }
 
     fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Self::Error> {
@@ -128,9 +128,9 @@ struct DelayedWriteBackend {
 impl StoreBackend for DelayedWriteBackend {
     type Error = std::convert::Infallible;
 
-    fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
+    fn write(&self, changes: &[EventChange]) -> Result<(), Self::Error> {
         std::thread::sleep(self.delay);
-        self.inner.write(change)
+        self.inner.write(changes)
     }
 
     fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Self::Error> {
@@ -857,13 +857,13 @@ async fn given_seeded_expired_relay(
 
     for ev in [&exp_event, &live1, &live2] {
         backend
-            .write(&EventChange {
+            .write(&[EventChange {
                 event: Some(EventWithRelays {
                     event: Arc::new(ev.clone()),
                     relays: BTreeSet::new(),
                 }),
                 ..Default::default()
-            })
+            }])
             .unwrap();
     }
     w.events.insert(exp_label, exp_event);
@@ -888,13 +888,13 @@ async fn given_gated_read_relay(w: &mut W, label: String, at: u64) {
     let inner = MemoryStoreBackend::unbounded();
     let stored = make_signed_event("alice", KIND_TEXT_NOTE, &label, at, vec![]).await;
     inner
-        .write(&EventChange {
+        .write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::new(stored.clone()),
                 relays: BTreeSet::new(),
             }),
             ..Default::default()
-        })
+        }])
         .unwrap();
     w.events.insert(label, stored);
 

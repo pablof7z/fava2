@@ -52,7 +52,7 @@ impl EventCache for GatedCache {
         self.cache.intended_relays(id)
     }
 
-    fn write(&self, change: &EventChange) {
+    fn write(&self, change: &[EventChange]) {
         self.cache.write(change);
     }
 

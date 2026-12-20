@@ -139,14 +139,14 @@ fn memory_backend_with_clone(w: &mut W, capacity: usize) {
 #[when(expr = "the backend writes note {word} by {word} at time {int}")]
 async fn backend_writes_note(w: &mut W, label: String, author: String, at: u64) {
     let note = signed_event(&author, KIND_TEXT_NOTE, &label, at, vec![], BTreeSet::new()).await;
-    w.backend().write(&event_change(&note)).unwrap();
+    w.backend().write(&[event_change(&note)]).unwrap();
     w.events.insert(label, note);
 }
 
 #[when(expr = "the clone writes note {word} by {word} at time {int}")]
 async fn clone_writes_note(w: &mut W, label: String, author: String, at: u64) {
     let note = signed_event(&author, KIND_TEXT_NOTE, &label, at, vec![], BTreeSet::new()).await;
-    w.clone_handle().write(&event_change(&note)).unwrap();
+    w.clone_handle().write(&[event_change(&note)]).unwrap();
     w.events.insert(label, note);
 }
 
@@ -168,14 +168,14 @@ async fn backend_writes_tagged_note(
         BTreeSet::new(),
     )
     .await;
-    w.backend().write(&event_change(&note)).unwrap();
+    w.backend().write(&[event_change(&note)]).unwrap();
     w.events.insert(label, note);
 }
 
 #[when(expr = "the backend writes profile {word} by {word} at time {int}")]
 async fn backend_writes_profile(w: &mut W, label: String, author: String, at: u64) {
     let profile = signed_event(&author, KIND_METADATA, &label, at, vec![], BTreeSet::new()).await;
-    w.backend().write(&event_change(&profile)).unwrap();
+    w.backend().write(&[event_change(&profile)]).unwrap();
     w.events.insert(label, profile);
 }
 
@@ -183,11 +183,11 @@ async fn backend_writes_profile(w: &mut W, label: String, author: String, at: u6
 async fn backend_writes_superseded_profile(w: &mut W, label: String, author: String, at: u64) {
     let profile = signed_event(&author, KIND_METADATA, &label, at, vec![], BTreeSet::new()).await;
     w.backend()
-        .write(&EventChange {
+        .write(&[EventChange {
             event: Some(profile.clone()),
             superseded: true,
             ..Default::default()
-        })
+        }])
         .unwrap();
     w.events.insert(label, profile);
 }
@@ -204,7 +204,7 @@ fn backend_writes_unsigned_note(w: &mut W, label: String, author: String, at: u6
         vec![],
         parse_relays(&relay),
     );
-    w.backend().write(&event_change(&note)).unwrap();
+    w.backend().write(&[event_change(&note)]).unwrap();
     w.events.insert(label, note);
 }
 
@@ -227,7 +227,7 @@ async fn backend_writes_signed_note(
         parse_relays(&relay),
     )
     .await;
-    w.backend().write(&event_change(&note)).unwrap();
+    w.backend().write(&[event_change(&note)]).unwrap();
     w.events.insert(label, note);
 }
 
@@ -261,14 +261,14 @@ async fn backend_writes_id_deletion(
     )
     .await;
     w.backend()
-        .write(&EventChange {
+        .write(&[EventChange {
             event: Some(deleter.clone()),
             mark_deleted: vec![DeletionTarget::Id {
                 id: target.id(),
                 author: TestAccount::new(&author).public_key(),
             }],
             ..Default::default()
-        })
+        }])
         .unwrap();
     w.events.insert(target_label, target);
     w.events.insert(del_label, deleter);
@@ -303,7 +303,7 @@ async fn backend_writes_delete_and_markers(
     )
     .await;
     w.backend()
-        .write(&EventChange {
+        .write(&[EventChange {
             event: Some(deleter.clone()),
             deletes: vec![deleted_id],
             mark_deleted: vec![
@@ -317,7 +317,7 @@ async fn backend_writes_delete_and_markers(
                 },
             ],
             ..Default::default()
-        })
+        }])
         .unwrap();
     w.events.insert(del_label, deleter);
 }
@@ -349,7 +349,7 @@ async fn backend_writes_markers_only(
     )
     .await;
     w.backend()
-        .write(&EventChange {
+        .write(&[EventChange {
             event: Some(deleter.clone()),
             mark_deleted: vec![
                 DeletionTarget::Id {
@@ -362,7 +362,7 @@ async fn backend_writes_markers_only(
                 },
             ],
             ..Default::default()
-        })
+        }])
         .unwrap();
     w.events.insert(del_label, deleter);
 }

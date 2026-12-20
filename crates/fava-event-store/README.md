@@ -21,7 +21,7 @@ let cache = EventStore::new(SqliteStoreBackend::open(":memory:")?);
 # let author = TestAccount::new("author").public_key();
 # let event = EventBuilder::new().kind(KIND_TEXT_NOTE).set_content("hello").finalize(author).unwrap();
 let record = EventWithRelays { event: Arc::new(event), relays: Default::default() };
-cache.write(&EventChange { event: Some(record.clone()), ..Default::default() });
+cache.write(&[EventChange { event: Some(record.clone()), ..Default::default() }]);
 
 let found = cache.query(&[FilterSnapshot::new().id(record.id())], None)?;
 assert_eq!(found, vec![record]);
@@ -29,7 +29,8 @@ println!("{}: {}", found[0].id(), found[0].event.content);
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-`write(&EventChange)` stores `change.event`, unions its relays and keeps a known signature.
+`write(&[EventChange])` makes each submission's changes visible together before physical storage.
+It stores each `change.event`, unions its relays and keeps a known signature.
 It sets the coordinate pointer unless the change is `superseded`, adds the markers supplied
 in `change.mark_deleted`, and hard-deletes `change.deletes` and `change.replaces`. Confirmed
 relay associations contain only relays that accepted the event or returned it on a REQ. Current

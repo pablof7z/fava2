@@ -48,58 +48,61 @@ impl MemoryStoreBackend {
 impl StoreBackend for MemoryStoreBackend {
     type Error = Infallible;
 
-    fn write(&self, change: &EventChange) -> Result<(), Infallible> {
+    fn write(&self, changes: &[EventChange]) -> Result<(), Infallible> {
         let mut entries = self.entries.lock().expect("memory cache lock poisoned");
-        if let Some(incoming) = &change.event {
-            match entries.get_mut(&Key::Record(incoming.id())) {
-                Some(Entry::Record(held)) => merge(held, incoming),
-                _ => {
-                    entries.put(Key::Record(incoming.id()), Entry::Record(incoming.clone()));
+        for change in changes {
+            if let Some(incoming) = &change.event {
+                match entries.get_mut(&Key::Record(incoming.id())) {
+                    Some(Entry::Record(held)) => merge(held, incoming),
+                    _ => {
+                        entries.put(Key::Record(incoming.id()), Entry::Record(incoming.clone()));
+                    }
                 }
             }
-        }
-        if let Some((coordinate, rank)) = pointer(change) {
-            let key = Key::Coordinate(coordinate);
-            match entries.get_mut(&key) {
-                Some(Entry::Coordinate(state)) => state.latest = Some(rank),
-                _ => {
-                    entries.put(
-                        key,
-                        Entry::Coordinate(CoordinateState {
-                            latest: Some(rank),
-                            ..Default::default()
-                        }),
-                    );
+            if let Some((coordinate, rank)) = pointer(change) {
+                let key = Key::Coordinate(coordinate);
+                match entries.get_mut(&key) {
+                    Some(Entry::Coordinate(state)) => state.latest = Some(rank),
+                    _ => {
+                        entries.put(
+                            key,
+                            Entry::Coordinate(CoordinateState {
+                                latest: Some(rank),
+                                ..Default::default()
+                            }),
+                        );
+                    }
                 }
             }
-        }
-        for target in &change.mark_deleted {
-            match target {
-                DeletionTarget::Id { id, author } => {
-                    entries.put(Key::Deleted(*id, *author), Entry::Deleted);
-                }
-                DeletionTarget::Coordinate { coordinate, before } => {
-                    let key = Key::Coordinate(coordinate.clone());
-                    match entries.get_mut(&key) {
-                        Some(Entry::Coordinate(state)) => {
-                            state.deleted_before =
-                                Some(state.deleted_before.map_or(*before, |old| old.max(*before)))
-                        }
-                        _ => {
-                            entries.put(
-                                key,
-                                Entry::Coordinate(CoordinateState {
-                                    deleted_before: Some(*before),
-                                    ..Default::default()
-                                }),
-                            );
+            for target in &change.mark_deleted {
+                match target {
+                    DeletionTarget::Id { id, author } => {
+                        entries.put(Key::Deleted(*id, *author), Entry::Deleted);
+                    }
+                    DeletionTarget::Coordinate { coordinate, before } => {
+                        let key = Key::Coordinate(coordinate.clone());
+                        match entries.get_mut(&key) {
+                            Some(Entry::Coordinate(state)) => {
+                                state.deleted_before = Some(
+                                    state.deleted_before.map_or(*before, |old| old.max(*before)),
+                                )
+                            }
+                            _ => {
+                                entries.put(
+                                    key,
+                                    Entry::Coordinate(CoordinateState {
+                                        deleted_before: Some(*before),
+                                        ..Default::default()
+                                    }),
+                                );
+                            }
                         }
                     }
                 }
             }
-        }
-        for id in change.deletes.iter().chain(&change.replaces) {
-            entries.pop(&Key::Record(*id));
+            for id in change.deletes.iter().chain(&change.replaces) {
+                entries.pop(&Key::Record(*id));
+            }
         }
         Ok(())
     }
@@ -272,13 +275,13 @@ mod tests {
         assert_eq!(backend.count().unwrap(), 0);
         let old = event(&author, 1).await;
         let new = event(&author, 2).await;
-        backend.write(&change(&old)).unwrap();
-        backend.write(&change(&new)).unwrap();
+        backend.write(&[change(&old)]).unwrap();
+        backend.write(&[change(&new)]).unwrap();
         // Both versions of the replaceable event count; the coordinate record does not.
         assert_eq!(backend.count().unwrap(), 2);
         let marker = deletion(&author, 3, vec![Tag::event(old.id())]).await;
         backend
-            .write(&EventChange {
+            .write(&[EventChange {
                 event: Some(marker),
                 deletes: vec![old.id()],
                 mark_deleted: vec![DeletionTarget::Id {
@@ -286,7 +289,7 @@ mod tests {
                     author: author.public_key(),
                 }],
                 ..Default::default()
-            })
+            }])
             .unwrap();
         // The deletion event is an event; its marker and the removed event are not counted.
         assert_eq!(backend.count().unwrap(), 2);
@@ -300,7 +303,7 @@ mod tests {
         for at in 1..=5 {
             let record = event(&author, at).await;
             ids.push(record.id());
-            backend.write(&change(&record)).unwrap();
+            backend.write(&[change(&record)]).unwrap();
         }
         let read = |filters: &[FilterSnapshot]| {
             let mut found: Vec<_> = backend
@@ -335,14 +338,14 @@ mod tests {
         let old = event(&author, 1).await;
         let new = event(&author, 2).await;
         let coordinate = new.event.coordinate().unwrap();
-        backend.write(&change(&new)).unwrap();
+        backend.write(&[change(&new)]).unwrap();
         backend
-            .write(&EventChange {
+            .write(&[EventChange {
                 event: Some(old),
                 superseded: true,
                 deletes: vec![new.id()],
                 ..Default::default()
-            })
+            }])
             .unwrap();
         assert_eq!(
             backend.latest(&coordinate).unwrap().latest,
@@ -382,18 +385,18 @@ mod tests {
                 },
             ]
         };
-        backend.write(&change(&new)).unwrap();
+        backend.write(&[change(&new)]).unwrap();
         let four = deletion_at(4).await;
         let five = deletion_at(5).await;
-        backend.write(&change(&five)).unwrap();
+        backend.write(&[change(&five)]).unwrap();
         assert!(!backend.is_deleted(&new.id(), &author.public_key()).unwrap());
         assert_eq!(backend.latest(&coordinate).unwrap().deleted_before, None);
         for (event, at) in [(&five, 5), (&four, 4)] {
             backend
-                .write(&EventChange {
+                .write(&[EventChange {
                     mark_deleted: markers_at(at),
                     ..change(event)
-                })
+                }])
                 .unwrap();
         }
         assert!(backend.is_deleted(&new.id(), &author.public_key()).unwrap());
@@ -423,8 +426,8 @@ mod tests {
         let old = event(&author, 1).await;
         let new = event(&author, 2).await;
         let coordinate = new.event.coordinate().unwrap();
-        backend.write(&change(&old)).unwrap();
-        backend.write(&change(&new)).unwrap();
+        backend.write(&[change(&old)]).unwrap();
+        backend.write(&[change(&new)]).unwrap();
         backend.stop(&old.event, &[]).unwrap();
         assert_eq!(
             backend.latest(&coordinate).unwrap().latest,
@@ -456,7 +459,7 @@ mod tests {
                 relays: Default::default(),
             };
             ids.push(record.id());
-            backend.write(&change(&record)).unwrap();
+            backend.write(&[change(&record)]).unwrap();
         }
         assert_eq!(backend.count().unwrap(), 64);
         assert_eq!(backend.read(&[FilterSnapshot::new()]).unwrap().len(), 64);
@@ -476,13 +479,13 @@ mod tests {
         let old = event(&author, 1).await;
         let new = event(&author, 2).await;
         let coordinate = old.event.coordinate().unwrap();
-        backend.write(&change(&old)).unwrap();
+        backend.write(&[change(&old)]).unwrap();
         backend
-            .write(&EventChange {
+            .write(&[EventChange {
                 event: Some(new.clone()),
                 replaces: vec![old.id()],
                 ..Default::default()
-            })
+            }])
             .unwrap();
         assert_eq!(backend.count().unwrap(), 1);
         assert!(
@@ -533,7 +536,7 @@ mod tests {
             &live_plain,
             &live_oldest,
         ] {
-            backend.write(&change(record)).unwrap();
+            backend.write(&[change(record)]).unwrap();
         }
 
         let mut got: Vec<_> = backend
@@ -561,13 +564,13 @@ mod tests {
         let bob = TestAccount::new("bob");
         let target = event(&alice, 1).await;
         backend
-            .write(&EventChange {
+            .write(&[EventChange {
                 mark_deleted: vec![DeletionTarget::Id {
                     id: target.id(),
                     author: alice.public_key(),
                 }],
                 ..change(&deletion(&alice, 2, vec![Tag::event(target.id())]).await)
-            })
+            }])
             .unwrap();
         assert!(
             backend
@@ -575,7 +578,7 @@ mod tests {
                 .unwrap()
         );
         assert!(!backend.is_deleted(&target.id(), &bob.public_key()).unwrap());
-        backend.write(&change(&target)).unwrap();
+        backend.write(&[change(&target)]).unwrap();
         assert!(
             !backend
                 .is_deleted(&target.id(), &alice.public_key())

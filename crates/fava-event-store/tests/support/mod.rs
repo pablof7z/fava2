@@ -10,6 +10,12 @@ pub(super) struct Gated {
     entered: mpsc::SyncSender<()>,
     release: Arc<Mutex<mpsc::Receiver<()>>>,
     applied: mpsc::SyncSender<()>,
+    read: Arc<Mutex<Option<ReadGate>>>,
+}
+
+pub(super) struct ReadGate {
+    pub entered: mpsc::SyncSender<()>,
+    pub release: mpsc::Receiver<()>,
 }
 impl Gated {
     fn gate(&self) {
@@ -19,9 +25,12 @@ impl Gated {
 }
 impl StoreBackend for Gated {
     type Error = SqliteStoreError;
-    fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
+    fn write(&self, changes: &[EventChange]) -> Result<(), Self::Error> {
+        if changes.is_empty() {
+            return Ok(());
+        }
         self.gate();
-        self.backend.write(change)?;
+        self.backend.write(changes)?;
         self.applied.send(()).unwrap();
         Ok(())
     }
@@ -32,6 +41,11 @@ impl StoreBackend for Gated {
         Ok(())
     }
     fn read(&self, filters: &[FilterSnapshot]) -> Result<Vec<EventWithRelays>, Self::Error> {
+        let read = self.read.lock().unwrap().take();
+        if let Some(read) = read {
+            read.entered.send(()).unwrap();
+            read.release.recv().unwrap();
+        }
         self.backend.read(filters)
     }
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, Self::Error> {
@@ -45,15 +59,15 @@ impl StoreBackend for Gated {
     }
 }
 
-pub(super) fn gated(
-    capacity: usize,
-) -> (
+type GatedStore = (
     SqliteStoreBackend,
     EventStore<Gated>,
     mpsc::Receiver<()>,
     mpsc::SyncSender<()>,
     mpsc::Receiver<()>,
-) {
+);
+
+pub(super) fn gated(capacity: usize, read: Option<ReadGate>) -> GatedStore {
     let backend = SqliteStoreBackend::open(":memory:").unwrap();
     let (entered, started) = mpsc::sync_channel(capacity);
     let (permit, release) = mpsc::sync_channel(capacity);
@@ -63,6 +77,7 @@ pub(super) fn gated(
         entered,
         release: Arc::new(Mutex::new(release)),
         applied,
+        read: Arc::new(Mutex::new(read)),
     });
     (backend, store, started, permit, done)
 }

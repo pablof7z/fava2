@@ -363,9 +363,9 @@ mod tests {
     impl StoreBackend for DelayedWriteBackend {
         type Error = std::convert::Infallible;
 
-        fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
+        fn write(&self, changes: &[EventChange]) -> Result<(), Self::Error> {
             std::thread::sleep(self.delay);
-            self.inner.write(change)
+            self.inner.write(changes)
         }
 
         fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Self::Error> {

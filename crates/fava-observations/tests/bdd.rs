@@ -90,7 +90,7 @@ impl EventCache for SettlingCache {
         self.store.intended_relays(id)
     }
 
-    fn write(&self, change: &EventChange) {
+    fn write(&self, change: &[EventChange]) {
         self.store.write(change);
     }
 
@@ -400,10 +400,10 @@ async fn unsigned_copy_stored(w: &mut W, author: String, label: String, at: u64,
     unsigned.sig = None;
     let relay = RelayUrl::parse(&relay).unwrap();
     w.named.insert(label, signed);
-    w.harness().cache.write(&EventChange {
+    w.harness().cache.write(&[EventChange {
         event: Some(record_of(Arc::new(unsigned), BTreeSet::from([relay]))),
         ..Default::default()
-    });
+    }]);
 }
 
 #[given(expr = "a mapped hashtag observation {string} on kind {int}")]

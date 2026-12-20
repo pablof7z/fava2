@@ -342,7 +342,7 @@ impl Worker {
         };
         let event = Arc::clone(&record.event);
         if !change.superseded {
-            self.cache.write(&change);
+            self.cache.write(std::slice::from_ref(&change));
         }
         self.emit(change);
         Some(event)
@@ -395,10 +395,10 @@ impl Worker {
         let restored = restored.map(|version| self.interner.record(version));
         if let Some(version) = &restored {
             self.schedule(expirations(std::slice::from_ref(version)));
-            self.cache.write(&EventChange {
+            self.cache.write(&[EventChange {
                 event: Some(version.clone()),
                 ..Default::default()
-            });
+            }]);
         }
         self.emit(EventChange {
             event: restored,
@@ -485,7 +485,7 @@ impl Worker {
                 deletes: deletes.into_iter().collect(),
                 ..Default::default()
             };
-            self.cache.write(&change);
+            self.cache.write(std::slice::from_ref(&change));
             self.emit(change);
         }
     }
@@ -604,7 +604,7 @@ mod tests {
             self.cache.intended_relays(id)
         }
 
-        fn write(&self, change: &EventChange) {
+        fn write(&self, change: &[EventChange]) {
             self.cache.write(change);
         }
 
@@ -751,7 +751,7 @@ mod tests {
         let author = TestAccount::new("author");
         let old = record(&author, 1, vec![]).await;
         let new = record(&author, 2, vec![]).await;
-        backend.write(&change_of(&new)).unwrap();
+        backend.write(&[change_of(&new)]).unwrap();
         let (events, changes) = owner(backend);
         events.accept(old.clone());
         let late = changes.recv().unwrap();
@@ -1012,7 +1012,7 @@ mod tests {
             ))],
         )
         .await;
-        backend.write(&change_of(&old)).unwrap();
+        backend.write(&[change_of(&old)]).unwrap();
         let (events, changes) = owner(backend.clone());
         assert_eq!(
             events
@@ -1023,10 +1023,10 @@ mod tests {
         events.accept(record(&author, 2, vec![]).await);
         assert!(changes.recv().unwrap().replaces.contains(&old.id()));
         backend
-            .write(&EventChange {
+            .write(&[EventChange {
                 deletes: vec![old.id()],
                 ..Default::default()
-            })
+            }])
             .unwrap();
         assert!(
             backend
@@ -1069,7 +1069,10 @@ mod tests {
             fn intended_relays(&self, _: &EventId) -> BTreeSet<RelayUrl> {
                 BTreeSet::new()
             }
-            fn write(&self, change: &EventChange) {
+            fn write(&self, changes: &[EventChange]) {
+                let [change] = changes else {
+                    panic!("ordinary input writes one change");
+                };
                 assert!(change.event.is_some());
                 assert!(!change.superseded);
                 assert!(change.replaces.is_empty());
@@ -1256,7 +1259,7 @@ mod tests {
         )
         .await;
         let backend = SqliteStoreBackend::open(":memory:").unwrap();
-        backend.write(&change_of(&expired)).unwrap();
+        backend.write(&[change_of(&expired)]).unwrap();
         let cache = Arc::new(EventStore::new(backend.clone()));
         let (output, changes) = mpsc::channel();
         let events = FavaEvents::new(cache);
@@ -1748,7 +1751,7 @@ mod tests {
             fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl> {
                 self.inner.intended_relays(id)
             }
-            fn write(&self, change: &EventChange) {
+            fn write(&self, change: &[EventChange]) {
                 self.writes.fetch_add(1, Ordering::Relaxed);
                 self.inner.write(change);
             }

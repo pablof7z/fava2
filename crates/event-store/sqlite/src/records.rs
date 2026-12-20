@@ -383,10 +383,10 @@ mod tests {
     fn put(backend: &SqliteStoreBackend, records: impl IntoIterator<Item = EventWithRelays>) {
         for record in records {
             backend
-                .write(&EventChange {
+                .write(&[EventChange {
                     event: Some(record),
                     ..Default::default()
-                })
+                }])
                 .unwrap();
         }
     }

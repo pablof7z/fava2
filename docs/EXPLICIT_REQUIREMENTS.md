@@ -1550,6 +1550,12 @@ In the same session, the user confirmed including the app-triggered wake/online 
   This changes the earlier empty-result read-error ruling above: storage read methods and one-shot
   `query().get()` return `Result`, while live `observe`/`subscribe` remain infallible.
 
+- On 2026-12-20 in the current Codex conversation (exact UTC time unavailable), the user selected
+  “option A” from the [relay policy batch decision](spiti://note?group=2995f147-4b25-4074-ae03-a32f7ef8a7bb&path=/projects/fava/work/audits/2026-12-20-workspace-and-crates/needs-decision).
+  A historical query concurrent with one admitted relay policy write sees the complete state
+  before or after its changes. Physical persistence can remain asynchronous, as agreed on
+  2026-12-03.
+
 ## fava-observations
 
 - On 2026-10-21, Codex session `01a14f98-82bf-78e0-abf7-9700003421cc`, the user corrected observation output:

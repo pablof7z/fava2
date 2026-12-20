@@ -33,8 +33,12 @@ struct FailingBackend;
 impl StoreBackend for FailingBackend {
     type Error = FailingError;
 
-    fn write(&self, _change: &EventChange) -> Result<(), Self::Error> {
-        Err(FailingError)
+    fn write(&self, changes: &[EventChange]) -> Result<(), Self::Error> {
+        if changes.is_empty() {
+            Ok(())
+        } else {
+            Err(FailingError)
+        }
     }
 
     fn stop(&self, _stopped: &Event, _unmark: &[DeletionTarget]) -> Result<(), Self::Error> {
@@ -69,7 +73,7 @@ struct GatedFixture {
 
 impl GatedFixture {
     fn new() -> Self {
-        let (backend, cache, started, permit, done) = gated(32);
+        let (backend, cache, started, permit, done) = gated(32, None);
         Self {
             backend,
             cache,
@@ -80,15 +84,17 @@ impl GatedFixture {
         }
     }
 
-    fn submit_write(&mut self, change: &EventChange) {
-        let reaches_backend = change
-            .event
-            .as_ref()
-            .is_some_and(|record| !is_ephemeral(record.event.kind))
-            || !change.deletes.is_empty()
-            || !change.replaces.is_empty()
-            || !change.mark_deleted.is_empty();
-        self.cache.write(change);
+    fn submit_write(&mut self, changes: &[EventChange]) {
+        let reaches_backend = changes.iter().any(|change| {
+            change
+                .event
+                .as_ref()
+                .is_some_and(|record| !is_ephemeral(record.event.kind))
+                || !change.deletes.is_empty()
+                || !change.replaces.is_empty()
+                || !change.mark_deleted.is_empty()
+        });
+        self.cache.write(changes);
         if reaches_backend {
             if self.queued == 0 {
                 self.started
@@ -153,11 +159,11 @@ impl CacheHarness {
         }
     }
 
-    fn write(&mut self, change: &EventChange) {
+    fn write(&mut self, changes: &[EventChange]) {
         match self {
-            Self::Sqlite { cache, .. } => cache.write(change),
-            Self::Gated(fixture) => fixture.submit_write(change),
-            Self::Failing(cache) => cache.write(change),
+            Self::Sqlite { cache, .. } => cache.write(changes),
+            Self::Gated(fixture) => fixture.submit_write(changes),
+            Self::Failing(cache) => cache.write(changes),
         }
     }
 
@@ -312,7 +318,7 @@ fn failing_cache(w: &mut W) {
 async fn gated_cache_with_note(w: &mut W, label: String, author: String, at: u64) {
     let mut fixture = GatedFixture::new();
     let note = signed_event(&author, KIND_TEXT_NOTE, &label, at, vec![], BTreeSet::new()).await;
-    fixture.submit_write(&event_change(&note));
+    fixture.submit_write(&[event_change(&note)]);
     fixture.flush_all();
     w.events.insert(label, note);
     w.harness = Some(CacheHarness::Gated(fixture));
@@ -349,9 +355,9 @@ async fn gated_cache_with_persisted_stop_fixture(
     )
     .await;
 
-    fixture.submit_write(&event_change(&v1));
+    fixture.submit_write(&[event_change(&v1)]);
     fixture.flush_all();
-    fixture.submit_write(&event_change(&v2));
+    fixture.submit_write(&[event_change(&v2)]);
     fixture.flush_all();
 
     let marked_id = if marked_label == v1_label {
@@ -359,7 +365,7 @@ async fn gated_cache_with_persisted_stop_fixture(
     } else {
         panic!("expected marked label to name {v1_label}, got {marked_label}");
     };
-    fixture.submit_write(&EventChange {
+    fixture.submit_write(&[EventChange {
         event: Some(deleter.clone()),
         mark_deleted: vec![
             DeletionTarget::Id {
@@ -372,7 +378,7 @@ async fn gated_cache_with_persisted_stop_fixture(
             },
         ],
         ..Default::default()
-    });
+    }]);
     fixture.flush_all();
 
     w.events.insert(v1_label, v1);
@@ -395,7 +401,7 @@ async fn cache_storing_many_notes(w: &mut W, count: u64, author: String, start: 
             vec![],
             BTreeSet::new(),
         );
-        cache.write(&event_change(&note));
+        cache.write(&[event_change(&note)]);
     }
     w.harness = Some(CacheHarness::Sqlite { backend, cache });
 }
@@ -444,7 +450,7 @@ async fn backend_holds_expired_and_live_notes(
     )
     .await;
     for record in [&lapsed, &live, &older] {
-        backend.write(&event_change(record)).unwrap();
+        backend.write(&[event_change(record)]).unwrap();
     }
     w.events.insert(expired_label, lapsed);
     w.events.insert(live_label, live);
@@ -458,14 +464,14 @@ async fn accept_event_a(w: &mut W) {
         event: Arc::new(TestAccount::new("alice").note("event A", 1).await),
         relays: Default::default(),
     };
-    w.harness_mut().write(&event_change(&event));
+    w.harness_mut().write(&[event_change(&event)]);
     w.events.insert("A".to_owned(), event);
 }
 
 #[when(expr = "the cache accepts profile {word} by {word} at time {int}")]
 async fn accept_profile(w: &mut W, label: String, author: String, at: u64) {
     let profile = signed_event(&author, KIND_METADATA, &label, at, vec![], BTreeSet::new()).await;
-    w.harness_mut().write(&event_change(&profile));
+    w.harness_mut().write(&[event_change(&profile)]);
     w.events.insert(label, profile);
 }
 
@@ -479,11 +485,11 @@ async fn accept_profile_replacing(
 ) {
     let profile = signed_event(&author, KIND_METADATA, &label, at, vec![], BTreeSet::new()).await;
     let replaced_id = w.event(&replaced_label).id();
-    w.harness_mut().write(&EventChange {
+    w.harness_mut().write(&[EventChange {
         event: Some(profile.clone()),
         replaces: vec![replaced_id],
         ..Default::default()
-    });
+    }]);
     w.events.insert(label, profile);
 }
 
@@ -507,7 +513,7 @@ async fn accept_deletion_for_profile(
         BTreeSet::new(),
     )
     .await;
-    w.harness_mut().write(&EventChange {
+    w.harness_mut().write(&[EventChange {
         event: Some(deleter),
         deletes: vec![removed_id],
         mark_deleted: vec![DeletionTarget::Id {
@@ -515,7 +521,7 @@ async fn accept_deletion_for_profile(
             author: TestAccount::new(&author).public_key(),
         }],
         ..Default::default()
-    });
+    }]);
 }
 
 #[when(
@@ -569,18 +575,18 @@ async fn receive_ephemeral_with_delete(
     let ephemeral =
         signed_event("alice", kind, &ephemeral_label, at, vec![], BTreeSet::new()).await;
     let deleted_id = w.event(&deleted_label).id();
-    w.harness_mut().write(&EventChange {
+    w.harness_mut().write(&[EventChange {
         event: Some(ephemeral.clone()),
         deletes: vec![deleted_id],
         ..Default::default()
-    });
+    }]);
     w.events.insert(ephemeral_label, ephemeral);
 }
 
 #[when(expr = "the cache accepts ephemeral kind {int} event {word} at time {int}")]
 async fn accept_ephemeral_event(w: &mut W, kind: u16, label: String, at: u64) {
     let ephemeral = signed_event("alice", kind, &label, at, vec![], BTreeSet::new()).await;
-    w.harness_mut().write(&event_change(&ephemeral));
+    w.harness_mut().write(&[event_change(&ephemeral)]);
     w.events.insert(label, ephemeral);
 }
 
@@ -607,7 +613,7 @@ fn accept_unsigned_note_from_relay(
         vec![],
         parse_relays(&relay),
     );
-    w.harness_mut().write(&event_change(&unsigned));
+    w.harness_mut().write(&[event_change(&unsigned)]);
     w.events.insert(label, unsigned);
 }
 
@@ -630,17 +636,17 @@ async fn accept_signed_note_from_relay(
         parse_relays(&relay),
     )
     .await;
-    w.harness_mut().write(&event_change(&signed));
+    w.harness_mut().write(&[event_change(&signed)]);
     w.events.insert(label, signed);
 }
 
 #[when(expr = "the cache hard-deletes {word}")]
 fn hard_delete_event(w: &mut W, label: String) {
     let id = w.event(&label).id();
-    w.harness_mut().write(&EventChange {
+    w.harness_mut().write(&[EventChange {
         deletes: vec![id],
         ..Default::default()
-    });
+    }]);
 }
 
 #[when(
@@ -664,7 +670,7 @@ async fn accept_coordinate_deletion_cutoff(
         BTreeSet::new(),
     )
     .await;
-    w.harness_mut().write(&EventChange {
+    w.harness_mut().write(&[EventChange {
         event: Some(deleter),
         deletes: vec![removed_id],
         mark_deleted: vec![DeletionTarget::Coordinate {
@@ -672,7 +678,7 @@ async fn accept_coordinate_deletion_cutoff(
             before: Timestamp::from_secs(at),
         }],
         ..Default::default()
-    });
+    }]);
 }
 
 #[when(expr = "the cache accepts note {word} by {word} at time {int} tagged {string} = {string}")]
@@ -693,14 +699,14 @@ async fn accept_tagged_note(
         BTreeSet::new(),
     )
     .await;
-    w.harness_mut().write(&event_change(&note));
+    w.harness_mut().write(&[event_change(&note)]);
     w.events.insert(label, note);
 }
 
 #[when(expr = "the cache accepts note {word} by {word} at time {int} with no confirmed relays")]
 async fn accept_note_no_relays(w: &mut W, label: String, author: String, at: u64) {
     let note = signed_event(&author, KIND_TEXT_NOTE, &label, at, vec![], BTreeSet::new()).await;
-    w.harness_mut().write(&event_change(&note));
+    w.harness_mut().write(&[event_change(&note)]);
     w.events.insert(label, note);
 }
 
@@ -722,7 +728,7 @@ fn clear_intended_relays(w: &mut W, label: String) {
 fn confirm_note_on_relay(w: &mut W, label: String, relay: String) {
     let mut confirmed = w.event(&label).clone();
     confirmed.relays.extend(parse_relays(&relay));
-    w.harness_mut().write(&event_change(&confirmed));
+    w.harness_mut().write(&[event_change(&confirmed)]);
     w.events.insert(label, confirmed);
 }
 

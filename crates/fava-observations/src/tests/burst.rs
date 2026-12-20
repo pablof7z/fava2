@@ -227,10 +227,10 @@ async fn observation_burst() {
             let before = LIVE_BYTES.load(Ordering::Relaxed);
             let cache = support::TestCache::new();
             for record in &stored {
-                cache.write(&EventChange {
+                cache.write(&[EventChange {
                     event: Some(record.clone()),
                     ..Default::default()
-                });
+                }]);
             }
             let registry = support::observations(cache.clone()).0;
             let filters: Vec<Vec<FilterSnapshot>> = (0..observers)

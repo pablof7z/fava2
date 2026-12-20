@@ -86,18 +86,21 @@ struct MemoryCache(
 impl StoreBackend for MemoryCache {
     type Error = std::convert::Infallible;
 
-    fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
+    fn write(&self, changes: &[EventChange]) -> Result<(), Self::Error> {
         let mut held = self.0.lock().unwrap();
-        if let Some(record) = &change.event {
-            held.insert(record.id(), record.clone());
-        }
-        for target in &change.mark_deleted {
-            if let DeletionTarget::Id { id, author } = target {
-                self.1.lock().unwrap().insert((*id, *author));
+        let mut deleted = self.1.lock().unwrap();
+        for change in changes {
+            if let Some(record) = &change.event {
+                held.insert(record.id(), record.clone());
             }
-        }
-        for id in &change.deletes {
-            held.remove(id);
+            for target in &change.mark_deleted {
+                if let DeletionTarget::Id { id, author } = target {
+                    deleted.insert((*id, *author));
+                }
+            }
+            for id in &change.deletes {
+                held.remove(id);
+            }
         }
         Ok(())
     }
@@ -171,13 +174,13 @@ async fn sdk_path_signs_publishes_observes_and_reopens() {
         .await,
     );
     cache_backend
-        .write(&EventChange {
+        .write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::clone(&cached),
                 relays: Default::default(),
             }),
             ..Default::default()
-        })
+        }])
         .unwrap();
     let subscription = collect_events(
         fava.subscribe(filter.clone())
@@ -1194,13 +1197,13 @@ async fn skip_cache_reads_nothing_stored_but_receives_later_events_which_are_sti
     };
     let stored = sign("stored").await;
     cache_backend
-        .write(&EventChange {
+        .write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::new(stored.clone()),
                 relays: Default::default(),
             }),
             ..Default::default()
-        })
+        }])
         .unwrap();
     let filter = Filter::new().kinds(KIND_TEXT_NOTE);
     let skipping = {

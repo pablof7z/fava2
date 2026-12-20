@@ -11,7 +11,7 @@ use fava_primitives::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex, RwLock, mpsc};
 
 /// Error returned when a backing [`StoreBackend`] read fails.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,10 +28,10 @@ impl Error for CacheError {}
 /// Physical storage of supplied event and metadata changes.
 pub trait StoreBackend: Send + Sync + 'static {
     type Error: Error + Send + Sync + 'static;
-    /// Stores `change.event` and adds its relays, sets the coordinate pointer `pointer(change)`,
-    /// records `change.mark_deleted`, and hard-deletes `change.deletes` and `change.replaces`,
-    /// in one transaction.
-    fn write(&self, change: &EventChange) -> Result<(), Self::Error>;
+    /// Applies all changes in order as one transaction, or applies none if it fails.
+    /// Each change adds its event and relays, sets its coordinate pointer, records its deletion
+    /// markers, and hard-deletes `deletes` and `replaces`. An empty slice does nothing.
+    fn write(&self, changes: &[EventChange]) -> Result<(), Self::Error>;
     /// Hard-deletes `stopped`, removes the supplied markers, and clears its
     /// coordinate's pointer only if the pointer names `stopped`.
     fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Self::Error>;
@@ -78,10 +78,10 @@ pub trait EventCache: Send + Sync + 'static {
     fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>);
     /// The current intended-relay projection, distinct from confirmed event provenance.
     fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl>;
-    /// Stores `change.event` (skipped if ephemeral) and adds its relays. Makes it its
-    /// coordinate's current version unless `superseded`. Records `mark_deleted`.
-    /// Hard-deletes `deletes` and `replaces`.
-    fn write(&self, change: &EventChange);
+    /// Makes the ordered changes visible together to each query and queues them for physical
+    /// storage. A failed physical write can drop the whole submission. Ephemeral events are not
+    /// stored, and an empty slice does nothing.
+    fn write(&self, changes: &[EventChange]);
     /// `stopped` was never published. Hard-deletes its row, removes the supplied markers, and
     /// clears its coordinate's pointer only if the pointer names `stopped.id`.
     fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]);
@@ -133,6 +133,7 @@ pub fn resolve_deletions(
 /// One queued write: a resolved change, the undoing of an unpublished event, or a flush barrier.
 enum Write {
     Change(EventChange),
+    Batch(Vec<EventChange>),
     Stop {
         stopped: Event,
         unmark: Vec<DeletionTarget>,
@@ -141,15 +142,40 @@ enum Write {
 }
 
 impl Write {
+    fn changes_multiple_facts(&self) -> bool {
+        match self {
+            Self::Batch(_) => true,
+            Self::Change(change) => {
+                !change.deletes.is_empty()
+                    || !change.replaces.is_empty()
+                    || !change.mark_deleted.is_empty()
+            }
+            Self::Stop { .. } | Self::Flush(_) => false,
+        }
+    }
+
+    fn changes(&self) -> &[EventChange] {
+        match self {
+            Self::Change(change) => std::slice::from_ref(change),
+            Self::Batch(changes) => changes,
+            Self::Stop { .. } | Self::Flush(_) => &[],
+        }
+    }
+
     /// The IDs whose stored row this write adds, merges into or removes.
     fn record_ids(&self) -> Vec<EventId> {
         match self {
-            Self::Change(change) => change
-                .event
+            Self::Change(_) | Self::Batch(_) => self
+                .changes()
                 .iter()
-                .map(EventWithRelays::id)
-                .chain(change.deletes.iter().copied())
-                .chain(change.replaces.iter().copied())
+                .flat_map(|change| {
+                    change
+                        .event
+                        .iter()
+                        .map(EventWithRelays::id)
+                        .chain(change.deletes.iter().copied())
+                        .chain(change.replaces.iter().copied())
+                })
                 .collect(),
             Self::Stop { stopped, .. } => vec![stopped.id],
             Self::Flush(_) => Vec::new(),
@@ -158,16 +184,23 @@ impl Write {
 
     /// The coordinates and author-qualified IDs whose metadata this write changes.
     fn metadata(&self) -> (BTreeSet<Coordinate>, BTreeSet<(EventId, PublicKey)>) {
-        let (targets, pointer) = match self {
-            Self::Change(change) => (
-                &change.mark_deleted,
-                pointer(change).map(|(coordinate, _)| coordinate),
-            ),
-            Self::Stop { stopped, unmark } => (unmark, stopped.coordinate()),
-            Self::Flush(_) => return (BTreeSet::new(), BTreeSet::new()),
-        };
-        let mut coordinates: BTreeSet<_> = pointer.into_iter().collect();
+        let changes = self.changes();
+        let mut coordinates: BTreeSet<_> = changes
+            .iter()
+            .filter_map(|change| pointer(change).map(|(coordinate, _)| coordinate))
+            .collect();
         let mut ids = BTreeSet::new();
+        let unmark = match self {
+            Self::Stop { stopped, unmark } => {
+                coordinates.extend(stopped.coordinate());
+                unmark.as_slice()
+            }
+            _ => &[],
+        };
+        let targets = changes
+            .iter()
+            .flat_map(|change| &change.mark_deleted)
+            .chain(unmark);
         for target in targets {
             match target {
                 DeletionTarget::Id { id, author } => {
@@ -212,29 +245,31 @@ impl Pending {
                 .push((seq, op));
         };
         match write {
-            Write::Change(change) => {
-                if let Some((coordinate, rank)) = pointer(change) {
-                    coordinate_op(coordinate, CoordinateOp::Latest(rank));
-                }
-                for target in &change.mark_deleted {
-                    match target {
-                        DeletionTarget::Coordinate { coordinate, before } => {
-                            coordinate_op(coordinate.clone(), CoordinateOp::Cutoff(*before));
-                        }
-                        DeletionTarget::Id { id, author } => {
-                            self.deletions.insert((*id, *author), (seq, true));
+            Write::Change(_) | Write::Batch(_) => {
+                for change in write.changes() {
+                    if let Some((coordinate, rank)) = pointer(change) {
+                        coordinate_op(coordinate, CoordinateOp::Latest(rank));
+                    }
+                    for target in &change.mark_deleted {
+                        match target {
+                            DeletionTarget::Coordinate { coordinate, before } => {
+                                coordinate_op(coordinate.clone(), CoordinateOp::Cutoff(*before));
+                            }
+                            DeletionTarget::Id { id, author } => {
+                                self.deletions.insert((*id, *author), (seq, true));
+                            }
                         }
                     }
-                }
-                if let Some(incoming) = &change.event {
-                    let mut incoming = incoming.clone();
-                    if let Some((_, Some(previous))) = self.records.get(&incoming.id()) {
-                        merge(&mut incoming, previous);
+                    if let Some(incoming) = &change.event {
+                        let mut incoming = incoming.clone();
+                        if let Some((_, Some(previous))) = self.records.get(&incoming.id()) {
+                            merge(&mut incoming, previous);
+                        }
+                        self.records.insert(incoming.id(), (seq, Some(incoming)));
                     }
-                    self.records.insert(incoming.id(), (seq, Some(incoming)));
-                }
-                for id in change.deletes.iter().chain(&change.replaces) {
-                    self.records.insert(*id, (seq, None));
+                    for id in change.deletes.iter().chain(&change.replaces) {
+                        self.records.insert(*id, (seq, None));
+                    }
                 }
             }
             Write::Stop { stopped, unmark } => {
@@ -289,34 +324,48 @@ impl Pending {
     }
 }
 
+#[derive(Default)]
+struct Overlay {
+    pending: Mutex<Pending>,
+    /// Multi-effect submissions and their retirement wait for a query's entire read. The writer
+    /// does the physical transaction outside this lock, while all submitted effects are pending.
+    visibility: RwLock<()>,
+}
+
 /// One physical writer and indexed unflushed state, shared by clones.
 pub struct EventStore<B> {
     backend: B,
     sender: mpsc::Sender<(u64, Arc<Write>)>,
-    pending: Arc<Mutex<Pending>>,
+    overlay: Arc<Overlay>,
     intended_relays: Arc<Mutex<BTreeMap<EventId, BTreeSet<RelayUrl>>>>,
 }
 
 impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
     pub fn new(backend: B) -> Self {
         let (sender, receiver) = mpsc::channel::<(u64, Arc<Write>)>();
-        let pending = Arc::new(Mutex::new(Pending::default()));
+        let overlay = Arc::new(Overlay::default());
         std::thread::spawn({
             let backend = backend.clone();
-            let pending = Arc::clone(&pending);
+            let overlay = Arc::clone(&overlay);
             move || {
                 for (seq, write) in receiver {
                     match &*write {
-                        Write::Change(change) => {
-                            let _ = backend.write(change);
-                            pending
-                                .lock()
-                                .expect("cache pending lock poisoned")
-                                .complete(seq, &write);
+                        Write::Change(_) | Write::Batch(_) => {
+                            let _ = backend.write(write.changes());
+                            let _visibility = write.changes_multiple_facts().then(|| {
+                                overlay
+                                    .visibility
+                                    .write()
+                                    .expect("cache visibility lock poisoned")
+                            });
+                            let mut pending =
+                                overlay.pending.lock().expect("cache pending lock poisoned");
+                            pending.complete(seq, &write);
                         }
                         Write::Stop { stopped, unmark } => {
                             let _ = backend.stop(stopped, unmark);
-                            pending
+                            overlay
+                                .pending
                                 .lock()
                                 .expect("cache pending lock poisoned")
                                 .complete(seq, &write);
@@ -331,7 +380,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
         Self {
             backend,
             sender,
-            pending,
+            overlay,
             intended_relays: Arc::new(Mutex::new(BTreeMap::new())),
         }
     }
@@ -340,7 +389,11 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
     pub fn flush(&self) {
         let (done, wait) = mpsc::sync_channel(1);
         {
-            let _pending = self.pending.lock().expect("cache pending lock poisoned");
+            let _pending = self
+                .overlay
+                .pending
+                .lock()
+                .expect("cache pending lock poisoned");
             if self.sender.send((0, Arc::new(Write::Flush(done)))).is_err() {
                 return;
             }
@@ -350,7 +403,17 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
 
     fn submit(&self, write: Write) {
         let write = Arc::new(write);
-        let mut pending = self.pending.lock().expect("cache pending lock poisoned");
+        let _visibility = write.changes_multiple_facts().then(|| {
+            self.overlay
+                .visibility
+                .write()
+                .expect("cache visibility lock poisoned")
+        });
+        let mut pending = self
+            .overlay
+            .pending
+            .lock()
+            .expect("cache pending lock poisoned");
         let seq = pending.insert(&write);
         let _ = self.sender.send((seq, write));
     }
@@ -366,7 +429,7 @@ impl<B: Clone> Clone for EventStore<B> {
         Self {
             backend: self.backend.clone(),
             sender: self.sender.clone(),
-            pending: self.pending.clone(),
+            overlay: self.overlay.clone(),
             intended_relays: self.intended_relays.clone(),
         }
     }
@@ -382,7 +445,11 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
         // Snapshot before the backend read: a write absent from pending is committed, so the
         // read sees it.
         let pending: Vec<_> = {
-            let pending = self.pending.lock().expect("cache pending lock poisoned");
+            let pending = self
+                .overlay
+                .pending
+                .lock()
+                .expect("cache pending lock poisoned");
             if names_ids(filters) {
                 filters
                     .iter()
@@ -428,49 +495,28 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventStore<B> {
         }
         Ok(records)
     }
-}
 
-impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<B> {
-    fn query(
+    fn read_visible(
         &self,
         filters: &[FilterSnapshot],
         admitted_relays: Option<&BTreeSet<RelayUrl>>,
-    ) -> Result<Vec<EventWithRelays>, CacheError> {
-        let filters: Vec<FilterSnapshot> = filters
-            .iter()
-            .cloned()
-            .map(|mut filter| {
-                let default = filter
-                    .ids
-                    .as_ref()
-                    .map_or(DEFAULT_QUERY_LIMIT, BTreeSet::len);
-                filter.limit.get_or_insert(default);
-                filter
-            })
-            .collect();
-        let mut records = self.stored(&filters)?;
-        // An expired event is never returned, and any expired pending/backend row found is
-        // deleted so it cannot linger.
+    ) -> Result<(Vec<EventWithRelays>, Vec<EventId>), CacheError> {
+        let mut records = self.stored(filters)?;
+        // The caller schedules cleanup after releasing the read lock.
         let now = Timestamp::now();
         let lapsed: Vec<EventId> = records
             .values()
             .filter(|record| expired(&record.event, now))
             .map(EventWithRelays::id)
             .collect();
-        if !lapsed.is_empty() {
-            for id in &lapsed {
-                records.remove(id);
-            }
-            self.write(&EventChange {
-                deletes: lapsed,
-                ..Default::default()
-            });
+        for id in &lapsed {
+            records.remove(id);
         }
         // Coordinate deletion cutoff enforcement: non-ID filters never return a coordinate's
         // event at or before its deletion cutoff. When every filter names IDs, no coordinate
         // state is read.
         let mut current = BTreeMap::<Coordinate, CoordinateState>::new();
-        if !names_ids(&filters) {
+        if !names_ids(filters) {
             for record in records.values() {
                 let Some(coordinate) = record.event.coordinate() else {
                     continue;
@@ -495,7 +541,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             .intended_relays
             .lock()
             .expect("cache intentions lock poisoned");
-        for filter in &filters {
+        for filter in filters {
             included.extend(
                 records
                     .iter()
@@ -517,11 +563,48 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             );
         }
         records.retain(|record| included.contains(&record.id()));
+        Ok((records, lapsed))
+    }
+}
+
+impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<B> {
+    fn query(
+        &self,
+        filters: &[FilterSnapshot],
+        admitted_relays: Option<&BTreeSet<RelayUrl>>,
+    ) -> Result<Vec<EventWithRelays>, CacheError> {
+        let filters: Vec<_> = filters
+            .iter()
+            .cloned()
+            .map(|mut filter| {
+                let default = filter
+                    .ids
+                    .as_ref()
+                    .map_or(DEFAULT_QUERY_LIMIT, BTreeSet::len);
+                filter.limit.get_or_insert(default);
+                filter
+            })
+            .collect();
+        let (records, lapsed) = {
+            let _visibility = self
+                .overlay
+                .visibility
+                .read()
+                .expect("cache visibility lock poisoned");
+            self.read_visible(&filters, admitted_relays)?
+        };
+        if !lapsed.is_empty() {
+            self.write(&[EventChange {
+                deletes: lapsed,
+                ..Default::default()
+            }]);
+        }
         Ok(records)
     }
 
     fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, CacheError> {
         let pending = self
+            .overlay
             .pending
             .lock()
             .expect("cache pending lock poisoned")
@@ -555,6 +638,7 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
 
     fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, CacheError> {
         if let Some((_, marked)) = self
+            .overlay
             .pending
             .lock()
             .expect("cache pending lock poisoned")
@@ -595,23 +679,29 @@ impl<B: StoreBackend + Clone + Send + Sync + 'static> EventCache for EventStore<
             .unwrap_or_default()
     }
 
-    fn write(&self, change: &EventChange) {
-        let mut change = change.clone();
-        if change
-            .event
-            .as_ref()
-            .is_some_and(|e| is_ephemeral(e.event.kind))
-        {
-            change.event = None;
-        }
-        if change.event.is_none()
-            && change.deletes.is_empty()
-            && change.replaces.is_empty()
-            && change.mark_deleted.is_empty()
-        {
+    fn write(&self, changes: &[EventChange]) {
+        let mut changes = changes.iter().cloned().filter_map(|mut change| {
+            if change
+                .event
+                .as_ref()
+                .is_some_and(|e| is_ephemeral(e.event.kind))
+            {
+                change.event = None;
+            }
+            (change.event.is_some()
+                || !change.deletes.is_empty()
+                || !change.replaces.is_empty()
+                || !change.mark_deleted.is_empty())
+            .then_some(change)
+        });
+        let Some(first) = changes.next() else {
             return;
-        }
-        self.submit(Write::Change(change));
+        };
+        let write = match changes.next() {
+            Some(second) => Write::Batch([first, second].into_iter().chain(changes).collect()),
+            None => Write::Change(first),
+        };
+        self.submit(write);
     }
 
     fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) {

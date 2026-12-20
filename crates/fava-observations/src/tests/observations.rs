@@ -693,7 +693,7 @@ impl EventCache for GatedReads {
     fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl> {
         self.cache.intended_relays(id)
     }
-    fn write(&self, change: &EventChange) {
+    fn write(&self, change: &[EventChange]) {
         self.cache.write(change);
     }
     fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) {
@@ -1170,7 +1170,7 @@ async fn query_propagates_cache_error_while_observe_degrades_to_empty_backfill()
         fn intended_relays(&self, _: &EventId) -> BTreeSet<RelayUrl> {
             BTreeSet::new()
         }
-        fn write(&self, _: &EventChange) {}
+        fn write(&self, _: &[EventChange]) {}
         fn stop(&self, _: &Event, _: &[DeletionTarget]) {}
         fn flush(&self) {}
     }

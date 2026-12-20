@@ -182,14 +182,14 @@ async fn build_signed(
 
 fn write_event(w: &W, event: Event, relays: BTreeSet<RelayUrl>, superseded: bool) {
     w.backend()
-        .write(&EventChange {
+        .write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::new(event),
                 relays,
             }),
             superseded,
             ..Default::default()
-        })
+        }])
         .expect("write event to sqlite backend");
 }
 
@@ -426,10 +426,10 @@ async fn write_superseded_article(
 fn hard_delete_event(w: &mut W, label: String) {
     let id = w.event(&label).id;
     w.backend()
-        .write(&EventChange {
+        .write(&[EventChange {
             deletes: vec![id],
             ..Default::default()
-        })
+        }])
         .expect("hard delete event");
 }
 
@@ -450,7 +450,7 @@ fn deletion_change_with_markers(
     let coord_pk = w.pubkey(&coord_author);
     let coordinate = Coordinate::new(KIND_METADATA, coord_pk);
     w.backend()
-        .write(&EventChange {
+        .write(&[EventChange {
             deletes: vec![remove_id],
             mark_deleted: vec![
                 DeletionTarget::Id {
@@ -463,7 +463,7 @@ fn deletion_change_with_markers(
                 },
             ],
             ..Default::default()
-        })
+        }])
         .expect("write deletion change");
 }
 
@@ -472,13 +472,13 @@ fn marker_only_profile_cutoff(w: &mut W, cutoff: u64, author: String) {
     let pk = w.pubkey(&author);
     let coordinate = Coordinate::new(KIND_METADATA, pk);
     w.backend()
-        .write(&EventChange {
+        .write(&[EventChange {
             mark_deleted: vec![DeletionTarget::Coordinate {
                 coordinate,
                 before: Timestamp::from_secs(cutoff),
             }],
             ..Default::default()
-        })
+        }])
         .expect("write marker-only change");
 }
 
@@ -507,7 +507,7 @@ async fn write_deletion_event_with_markers(
     .await;
     w.events.insert(label, deletion.clone());
     w.backend()
-        .write(&EventChange {
+        .write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::new(deletion),
                 relays: BTreeSet::new(),
@@ -523,7 +523,7 @@ async fn write_deletion_event_with_markers(
                 },
             ],
             ..Default::default()
-        })
+        }])
         .expect("write deletion event with markers");
 }
 

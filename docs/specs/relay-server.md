@@ -61,6 +61,15 @@ HTTP/1.1 parsing with `httparse` instead of using a real HTTP server dependency 
 A24): wire filter decoding ignores unknown non-`#` keys instead of rejecting them; supporting
 unknown/custom filter fields is noted to revisit later (A9).
 
+### Historical queries during a relay policy write
+
+> option A
+
+2026-12-20, current Codex conversation (exact UTC time and session ID unavailable). The user
+selected the option in the [relay policy batch decision](spiti://note?group=2995f147-4b25-4074-ae03-a32f7ef8a7bb&path=/projects/fava/work/audits/2026-12-20-workspace-and-crates/needs-decision)
+under which one concurrent historical query sees the complete state before or after an admitted
+relay policy write. Physical persistence can remain asynchronous, as agreed above.
+
 ## Assumptions
 
 - A1. **Thin Rust-only serving boundary over `fava-event-store` (2026-12-03).**
@@ -101,8 +110,8 @@ unknown/custom filter fields is noted to revisit later (A9).
   and `426 Upgrade Required` (`Upgrade: websocket`, `Connection: Upgrade`,
   `Access-Control-Allow-Origin: *`) for all other HTTP requests.
 
-- A3. **NIP-01 `EVENT` admission, shared rules, additive policy stack, `StoredEffects` / `CommittedEffects`, hardened `BatchOverlay`, fire-and-forget writes, and shutdown flush
-  (2026-12-03, updated 2026-12-13).** Incoming `ClientMessage::Event(event)` frames follow one pipeline:
+- A3. **NIP-01 `EVENT` admission, policy effects, cache visibility and shutdown flush (2026-12-03,
+  updated 2026-12-13 and 2026-12-20).** Incoming `ClientMessage::Event(event)` frames follow one pipeline:
   1. Reject kind `22242` (`KIND_AUTH`) with `OK false "invalid: ..."` without storing or
      broadcasting.
   2. Verify event ID and BIP-340 signature via
@@ -127,7 +136,7 @@ unknown/custom filter fields is noted to revisit later (A9).
        `mark_deleted`) and collecting any `.on_commit(...)` hooks. On the first `Err(msg)`, drop
        all collected `on_commit` hooks, skip committing the trigger `EventChange` and skip
        broadcasting, drop the mutex, and reply `OK false msg`.
-     - Commit the prepared batch in `commit_stored_with_effects` using an in-memory `BatchOverlay`
+     - Prepare the batch in `commit_stored_with_effects` using an in-memory `BatchOverlay`
        (tracking pending `coordinates`, `live_events`, `deleted_ids` for hard deletions only—never
        tentative `replaces`—and `deleted_markers`) before issuing any `EventCache::write`:
        - Merge `delete_ids` and resolved `mark_deleted` onto the trigger change; if those targets
@@ -144,12 +153,14 @@ unknown/custom filter fields is noted to revisit later (A9).
          hard-deletes the trigger or an earlier stored emitted event in the same batch, re-prepare
          the entire batch against `store` + a fresh `BatchOverlay` skipping any ID in
          `hard_deleted_in_emit` until reaching a fixed point before any `store.write`.
-       - Write the trigger change and ready emitted changes to `store`. If preparation fails with a
-         storage error, drop all `on_commit` hooks, drop the mutex, and reply
+       - Submit the trigger change and ready stored emitted changes in order in one
+         `EventCache::write` call. Admitted ephemeral events are broadcast only. The cache makes
+         the entire submission visible together to historical queries ([fava-event-store](event-store.md)
+         A57). If preparation fails with a storage error, drop all `on_commit` hooks, drop the mutex, and reply
          `AdmissionOutcome::ok_reply()`.
      - Run all collected synchronous `on_commit(&CommittedEffects { trigger, trigger_committed, emitted, delete_ids, mark_deleted })`
-       hooks in registration order under the admission mutex immediately after storage commit
-       succeeds and before live broadcast.
+       hooks in registration order under the admission mutex after cache submission and before live
+       broadcast.
      - Broadcast the trigger event (if `trigger_committed`) and all admitted `emitted` events via
        `SubscriptionHub`, release the admission mutex, and reply `OK true ""`.
   5. Storage writes complete asynchronously in `EventStore`'s background writer;
@@ -203,7 +214,7 @@ unknown/custom filter fields is noted to revisit later (A9).
     `WriteEffects { emit, delete_ids, mark_deleted }` (with `StoredEffects::new`, `From<WriteEffects>`)
     plus an optional synchronous `.on_commit(impl FnOnce(&CommittedEffects<'_>) + Send + 'static)`
     hook so stateful policies (such as `fava-relay-nip29`) emit relay-signed events,
-    delete/tombstone targets, and apply in-memory state updates only after storage commit succeeds,
+    delete/tombstone targets, and apply in-memory state updates after cache submission,
     without leaking protocol awareness into `fava-relay-server`
   - `async fn on_req(&self, ctx: &ConnectionContext, subscription_id: &str, filters: &[FilterSnapshot]) -> ReadDecision`
     (short-circuits on first `Close` across the policy stack)
@@ -310,9 +321,10 @@ shares the backing `EventCache` with stateful policies (A6). `EVENT` frames deco
 (`VerifyTrust::Untrusted`), handle ephemeral events in memory after the `on_write` stack, and
 serialize stored `on_write`, lifecycle preparation (`prepare_stored_event` via
 `fava-event-model::rules` and `fava-event-store::resolve_deletions`), fallible `on_stored`
-(`Result<StoredEffects, String>`), batch preparation and commit through `BatchOverlay`
-(`commit_stored_with_effects`), synchronous `on_commit(&CommittedEffects)` hooks, and live
-broadcast of committed trigger and emitted events under one server-wide mutex (A3, A6).
+(`Result<StoredEffects, String>`), batch preparation through `BatchOverlay`, one submission to
+`EventCache::write`, synchronous `on_commit(&CommittedEffects)` hooks, and live broadcast of
+admitted events under one server-wide mutex (A3, A6). Historical reads see the whole submission
+at once. The cache's background writer persists it separately.
 Accepted events fan out non-blockingly through `SubscriptionHub`'s `fava-primitives::FilterIndex`;
 stalled peers whose outbound channel fills are cancelled and unregistered without stalling healthy
 peers (A5).

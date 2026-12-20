@@ -947,7 +947,25 @@ storage and `EventCache::versions` is deleted (A56).
 one-shot `query().get()` should return `Result` while live `observe`/`subscribe` stay infallible.
 This changes the 2026-10-13 empty-`Vec` / `Option` read-error swallowing on storage reads (A56).
 
+### Historical queries during a relay policy write
+
+> option A
+
+2026-12-20, current Codex conversation (exact UTC time and session ID unavailable). The user
+selected the option in the [relay policy batch decision](spiti://note?group=2995f147-4b25-4074-ae03-a32f7ef8a7bb&path=/projects/fava/work/audits/2026-12-20-workspace-and-crates/needs-decision)
+under which one concurrent historical query sees the complete state before or after an admitted
+relay policy write. Physical persistence can remain asynchronous, as agreed above.
+
 ## Assumptions
+
+- A57. **One cache transition per write submission (2026-12-20).** `EventCache::write` and
+  `StoreBackend::write` take an ordered `&[EventChange]`. An empty submission does nothing.
+  `EventStore` applies the whole submission to pending visibility and retires it together. A
+  historical query sees the complete state before or after a submission, including when the
+  background writer moves it from pending to physical storage. `fava-event-store-memory` applies
+  the changes under one lock, and `fava-event-store-sqlite` applies them in one transaction.
+  Physical persistence remains asynchronous. A failed backend write can lose the whole submission.
+  This changes the write signatures in A48 and A42.
 
 - A56. **Unified client/relay storage: `CacheError`, `flush()`, `resolve_deletions`, hard-deleted
   replacements, backend-filtered `expires_at`, and `MemoryStoreBackend::unbounded()` (2026-12-03,
@@ -1067,7 +1085,8 @@ This changes the 2026-10-13 empty-`Vec` / `Option` read-error swallowing on stor
   `versions` reads without a limit.
 
 - A48. **`CacheWrite` is folded into `EventChange` (2026-10-23; see
-  [fava-events](events.md) A51); intended admission extended by A54 and marker inputs by A55.**
+  [fava-events](events.md) A51); intended admission extended by A54 and marker inputs by A55.
+  A57 replaces the single-change write signatures.**
   `EventCache::write(&EventChange)` and `StoreBackend::write(&EventChange)` replace
   `write(CacheWrite)`; `EventCache::stop(&Event, Option<&EventWithRelays>, &[DeletionTarget])` and
   `StoreBackend::stop` replace the unmark-and-clear form of A47. `EventRecord` is deleted:
@@ -1393,7 +1412,8 @@ changes with another arrival.
 
 The cache indexes pending events/removals, coordinates and exact deletion markers by key rather
 than scanning the write queue. Submission sequences prevent older completion from deleting newer
-pending state. `fava-event-store-sqlite` owns its write transactions.
+pending state. `EventCache::write` accepts ordered changes together. A historical query sees each
+submission as one state change, whether it is pending or already persisted (A57).
 
 The logical cache excludes ephemeral records entirely: `EventStore::write` drops the change's event
 when its kind is ephemeral before it reaches the pending queue or a backend, while still applying

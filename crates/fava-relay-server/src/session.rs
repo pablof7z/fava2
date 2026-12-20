@@ -877,12 +877,13 @@ async fn commit_stored_with_effects(
             let mut committed_mark_deleted: BTreeSet<DeletionTarget> =
                 trigger_change.mark_deleted.iter().cloned().collect();
 
+            let mut changes = Vec::with_capacity(1 + ready.len());
             if trigger_change.event.is_some()
                 || !trigger_change.deletes.is_empty()
                 || !trigger_change.replaces.is_empty()
                 || !trigger_change.mark_deleted.is_empty()
             {
-                store.write(&trigger_change);
+                changes.push(trigger_change);
             }
 
             let mut to_broadcast = Vec::with_capacity(ready.len());
@@ -896,11 +897,12 @@ async fn commit_stored_with_effects(
                     ReadyEmitted::Stored(ev, change) => {
                         committed_deletes.extend(change.deletes.iter().copied());
                         committed_mark_deleted.extend(change.mark_deleted.iter().cloned());
-                        store.write(&change);
+                        changes.push(change);
                         to_broadcast.push(ev);
                     }
                 }
             }
+            store.write(&changes);
             Ok(CommittedBatch {
                 trigger_committed,
                 emitted: to_broadcast,
@@ -1119,13 +1121,13 @@ mod tests {
         let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend));
 
         let existing = signed(&relay, KIND_TEXT_NOTE, "existing", 100, vec![]).await;
-        store.write(&EventChange {
+        store.write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::new(existing.clone()),
                 relays: BTreeSet::new(),
             }),
             ..Default::default()
-        });
+        }]);
         store.flush();
 
         let auth_ev = signed(
@@ -1245,13 +1247,13 @@ mod tests {
         let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend));
 
         let victim = signed(&alice, KIND_TEXT_NOTE, "deleted-note", 100, vec![]).await;
-        store.write(&EventChange {
+        store.write(&[EventChange {
             mark_deleted: vec![DeletionTarget::Id {
                 id: victim.id,
                 author: victim.pubkey,
             }],
             ..Default::default()
-        });
+        }]);
         store.flush();
 
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1334,7 +1336,7 @@ mod tests {
     #[derive(Clone)]
     struct RecordingFaultBackend {
         inner: MemoryStoreBackend,
-        writes: Arc<StdMutex<Vec<EventChange>>>,
+        writes: Arc<StdMutex<Vec<Vec<EventChange>>>>,
         reads: Arc<AtomicUsize>,
         fail_read_after_on_stored: Arc<AtomicBool>,
         fail_latest_kind: Arc<StdMutex<Option<u16>>>,
@@ -1355,9 +1357,9 @@ mod tests {
     impl StoreBackend for RecordingFaultBackend {
         type Error = TestBackendError;
 
-        fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
-            self.writes.lock().unwrap().push(change.clone());
-            self.inner.write(change).map_err(|never| match never {})
+        fn write(&self, changes: &[EventChange]) -> Result<(), Self::Error> {
+            self.writes.lock().unwrap().push(changes.to_vec());
+            self.inner.write(changes).map_err(|never| match never {})
         }
 
         fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Self::Error> {
@@ -1431,13 +1433,13 @@ mod tests {
         let victim_a = signed(&alice, KIND_TEXT_NOTE, "victim-a", 100, vec![]).await;
         let victim_b = signed(&alice, KIND_TEXT_NOTE, "victim-b", 101, vec![]).await;
         for victim in [&victim_a, &victim_b] {
-            store.write(&EventChange {
+            store.write(&[EventChange {
                 event: Some(EventWithRelays {
                     event: Arc::new(victim.clone()),
                     relays: BTreeSet::new(),
                 }),
                 ..Default::default()
-            });
+            }]);
         }
         store.flush();
         writes.lock().unwrap().clear();
@@ -1495,7 +1497,9 @@ mod tests {
 
         let recorded = writes.lock().unwrap();
         assert_eq!(recorded.len(), 1, "expected a single atomic store.write");
-        let change = &recorded[0];
+        let [change] = recorded[0].as_slice() else {
+            panic!("expected one change for the trigger and its deletions");
+        };
         assert_eq!(
             change.event.as_ref().map(EventWithRelays::id),
             Some(trigger.id)
@@ -1517,13 +1521,13 @@ mod tests {
         let store: Arc<dyn EventCache> = Arc::new(EventStore::new(backend));
 
         let existing = signed(&alice, KIND_TEXT_NOTE, "existing", 100, vec![]).await;
-        store.write(&EventChange {
+        store.write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::new(existing.clone()),
                 relays: BTreeSet::new(),
             }),
             ..Default::default()
-        });
+        }]);
         store.flush();
         writes.lock().unwrap().clear();
 
@@ -1757,13 +1761,13 @@ mod tests {
         let victim1 = signed(&alice, KIND_TEXT_NOTE, "victim1", 10, vec![]).await;
         let victim2 = signed(&alice, KIND_TEXT_NOTE, "victim2", 11, vec![]).await;
         for ev in [&victim1, &victim2] {
-            store.write(&EventChange {
+            store.write(&[EventChange {
                 event: Some(EventWithRelays {
                     event: Arc::new(ev.clone()),
                     relays: BTreeSet::new(),
                 }),
                 ..Default::default()
-            });
+            }]);
         }
         store.flush();
 
@@ -1994,13 +1998,13 @@ mod tests {
             let mut unsigned_emit = signed(&relay, KIND_TEXT_NOTE, "unsigned", 102, vec![]).await;
             unsigned_emit.sig = None;
             let victim = signed(&alice, KIND_TEXT_NOTE, "victim", 100, vec![]).await;
-            store.write(&EventChange {
+            store.write(&[EventChange {
                 event: Some(EventWithRelays {
                     event: Arc::new(victim.clone()),
                     relays: BTreeSet::new(),
                 }),
                 ..Default::default()
-            });
+            }]);
             store.flush();
 
             struct FirstCommitPolicy {
@@ -2328,7 +2332,12 @@ mod tests {
 
             // Only trigger + winning v_newer were written; superseded v_older was never written.
             let recorded = writes.lock().unwrap();
-            let written_ids: Vec<EventId> = recorded
+            assert_eq!(
+                recorded.len(),
+                1,
+                "trigger and winner must be written together"
+            );
+            let written_ids: Vec<EventId> = recorded[0]
                 .iter()
                 .filter_map(|c| c.event.as_ref().map(EventWithRelays::id))
                 .collect();
@@ -2358,13 +2367,13 @@ mod tests {
             let replacement_v1 =
                 signed(&relay, 30_000, "v1", 100, vec![Tag::identifier("room")]).await;
             let coord = existing_v2.coordinate().unwrap();
-            store.write(&EventChange {
+            store.write(&[EventChange {
                 event: Some(EventWithRelays {
                     event: Arc::new(existing_v2.clone()),
                     relays: BTreeSet::new(),
                 }),
                 ..Default::default()
-            });
+            }]);
             store.flush();
 
             struct ReplaceDeletedWithOlder {
@@ -2609,13 +2618,13 @@ mod tests {
             let existing =
                 signed(&alice, 30_000, "existing", 100, vec![Tag::identifier("r")]).await;
             let coord = existing.coordinate().unwrap();
-            store.write(&EventChange {
+            store.write(&[EventChange {
                 event: Some(EventWithRelays {
                     event: Arc::new(existing.clone()),
                     relays: BTreeSet::new(),
                 }),
                 ..Default::default()
-            });
+            }]);
             store.flush();
 
             let trigger = signed(&alice, 30_000, "trig-v2", 200, vec![Tag::identifier("r")]).await;
@@ -2699,13 +2708,13 @@ mod tests {
             let existing =
                 signed(&relay, 30_000, "existing", 100, vec![Tag::identifier("r2")]).await;
             let coord = existing.coordinate().unwrap();
-            store.write(&EventChange {
+            store.write(&[EventChange {
                 event: Some(EventWithRelays {
                     event: Arc::new(existing.clone()),
                     relays: BTreeSet::new(),
                 }),
                 ..Default::default()
-            });
+            }]);
             store.flush();
 
             let newer = signed(&relay, 30_000, "newer", 200, vec![Tag::identifier("r2")]).await;
@@ -2941,13 +2950,13 @@ mod tests {
         ] {
             let store: Arc<dyn EventCache> =
                 Arc::new(EventStore::new(MemoryStoreBackend::unbounded()));
-            store.write(&EventChange {
+            store.write(&[EventChange {
                 mark_deleted: vec![DeletionTarget::Id {
                     id: v_newer.id,
                     author: v_newer.pubkey,
                 }],
                 ..Default::default()
-            });
+            }]);
             store.flush();
 
             let seen_emitted = Arc::new(StdMutex::new(Vec::new()));

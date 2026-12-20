@@ -52,19 +52,19 @@ pub struct WriteEffects {
     /// snapshots). Each event is verified, admitted through Nostr lifecycle rules (bypassing
     /// [`RelayPolicy::on_write`]), and broadcast on admission.
     pub emit: Vec<Event>,
-    /// Exact stored event IDs to hard-delete immediately after the triggering event is stored.
+    /// Exact stored event IDs to hard-delete with the triggering event's cache changes.
     pub delete_ids: Vec<EventId>,
     /// Deletion tombstones resolved via `fava_event_store::resolve_deletions` and recorded in
     /// storage so deleted events cannot be re-submitted.
     pub mark_deleted: Vec<DeletionTarget>,
 }
 
-/// Summary of a committed stored event batch passed to [`StoredEffects::on_commit`] hooks.
+/// Summary of a stored event batch accepted into the cache, passed to [`StoredEffects::on_commit`].
 #[derive(Debug)]
 pub struct CommittedEffects<'a> {
     /// Client event that triggered this commit.
     pub trigger: &'a Arc<Event>,
-    /// Whether `trigger` was actually stored (`false` when cancelled by `delete_ids`,
+    /// Whether `trigger` was accepted into the cache (`false` when cancelled by `delete_ids`,
     /// `mark_deleted`, or an intra-batch deletion in `emit`).
     pub trigger_committed: bool,
     /// Actually admitted emitted events from [`WriteEffects::emit`] (and stored if non-ephemeral).
@@ -109,8 +109,8 @@ impl StoredEffects {
         }
     }
 
-    /// Attaches a synchronous hook invoked under the admission lock immediately after storage
-    /// commit succeeds and before live subscription broadcast.
+    /// Attaches a synchronous hook invoked under the admission lock after the batch becomes
+    /// visible in the cache and before live subscription broadcast. Physical writes run separately.
     #[must_use]
     pub fn on_commit(mut self, f: impl FnOnce(&CommittedEffects<'_>) + Send + 'static) -> Self {
         self.on_commit = Some(Box::new(f));

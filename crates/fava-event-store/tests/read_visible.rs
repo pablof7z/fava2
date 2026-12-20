@@ -10,8 +10,9 @@ use fava_primitives::{
 };
 use fava_test_support::TestAccount;
 use std::collections::BTreeSet;
-use std::sync::Arc;
-use support::gated;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+use support::{ReadGate, gated};
 
 async fn signed(account: &TestAccount, kind: u16, at: u64, tags: Vec<Tag>) -> EventWithRelays {
     let event = account
@@ -39,13 +40,93 @@ fn change(event: &EventWithRelays) -> EventChange {
 }
 
 #[tokio::test]
+async fn one_query_overlapping_a_batch_sees_the_whole_before_or_after() {
+    check_overlapping_query(|delete, replace| vec![delete, replace]).await;
+}
+
+#[tokio::test]
+async fn one_query_overlapping_a_single_change_with_several_effects_sees_one_side() {
+    check_overlapping_query(|delete, replace| {
+        vec![EventChange {
+            deletes: delete.deletes,
+            ..replace
+        }]
+    })
+    .await;
+}
+
+async fn check_overlapping_query(
+    changes: impl FnOnce(EventChange, EventChange) -> Vec<EventChange>,
+) {
+    const TIMEOUT: Duration = Duration::from_secs(3);
+    let (entered, reading) = mpsc::sync_channel(1);
+    let (let_read, release) = mpsc::sync_channel(1);
+    let (backend, store, writing, let_write, written) =
+        gated(1, Some(ReadGate { entered, release }));
+    let author = TestAccount::new("batch author");
+    let note = signed(&author, KIND_TEXT_NOTE, 1, vec![]).await;
+    let old = signed(&author, KIND_METADATA, 2, vec![]).await;
+    let new = signed(&author, KIND_METADATA, 3, vec![]).await;
+    backend.write(&[change(&note), change(&old)]).unwrap();
+
+    let filters = [
+        FilterSnapshot::new().id(note.id()),
+        FilterSnapshot::new().kind(KIND_METADATA).limit(1),
+    ];
+    let reader = std::thread::spawn({
+        let store = store.clone();
+        let filters = filters.clone();
+        move || store.query(&filters, None)
+    });
+    reading.recv_timeout(TIMEOUT).unwrap();
+    let batch = changes(
+        EventChange {
+            deletes: vec![note.id()],
+            ..Default::default()
+        },
+        EventChange {
+            replaces: vec![old.id()],
+            ..change(&new)
+        },
+    );
+    let (entering, entered) = mpsc::sync_channel(1);
+    let (complete, submitted) = mpsc::sync_channel(1);
+    let submitter = std::thread::spawn({
+        let store = store.clone();
+        move || {
+            entering.send(()).unwrap();
+            store.write(&batch);
+            complete.send(()).unwrap();
+        }
+    });
+    entered.recv_timeout(TIMEOUT).unwrap();
+    let submission_while_reading = submitted.recv_timeout(Duration::from_millis(100));
+    let_read.send(()).unwrap();
+    let before = reader.join().unwrap().unwrap();
+    assert_eq!(
+        submission_while_reading,
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    assert_eq!(before, vec![old, note]);
+
+    submitted.recv_timeout(TIMEOUT).unwrap();
+    submitter.join().unwrap();
+    writing.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(store.query(&filters, None).unwrap(), vec![new.clone()]);
+    let_write.send(()).unwrap();
+    written.recv_timeout(TIMEOUT).unwrap();
+    store.flush();
+    assert_eq!(store.query(&filters, None).unwrap(), vec![new]);
+}
+
+#[tokio::test]
 async fn intended_relays_admit_reads_without_changing_confirmed_or_persisted_associations() {
-    let (backend, store, started, permit, done) = gated(4);
+    let (backend, store, started, permit, done) = gated(4, None);
     let event = signed(&TestAccount::new("intent"), KIND_TEXT_NOTE, 1, vec![]).await;
     let a = RelayUrl::parse("wss://a.example").unwrap();
     let b = RelayUrl::parse("wss://b.example").unwrap();
     let filters = [FilterSnapshot::new().id(event.id())];
-    store.write(&change(&event));
+    store.write(&[change(&event)]);
     started.recv().unwrap();
     assert!(
         store
@@ -71,7 +152,7 @@ async fn intended_relays_admit_reads_without_changing_confirmed_or_persisted_ass
     );
     let mut confirmed = event.clone();
     confirmed.relays.insert(a.clone());
-    store.write(&change(&confirmed));
+    store.write(&[change(&confirmed)]);
     store.set_intended_relays(event.id(), BTreeSet::new());
     assert_eq!(
         store.query(&filters, Some(&[a.clone()].into())).unwrap(),
@@ -104,7 +185,7 @@ async fn intended_relays_admit_reads_without_changing_confirmed_or_persisted_ass
 
 #[tokio::test]
 async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writer() {
-    let (backend, store, started, permit, done) = gated(4);
+    let (backend, store, started, permit, done) = gated(4, None);
     let author = TestAccount::new("author");
     let record = signed(&author, KIND_METADATA, 1, vec![]).await;
     let coordinate = record.event.coordinate().unwrap();
@@ -115,14 +196,14 @@ async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writ
         vec![Tag::event(record.id())],
     )
     .await;
-    store.write(&change(&record));
-    store.write(&EventChange {
+    store.write(&[change(&record)]);
+    store.write(&[EventChange {
         mark_deleted: vec![DeletionTarget::Id {
             id: record.id(),
             author: author.public_key(),
         }],
         ..change(&deleter)
-    });
+    }]);
     started.recv().unwrap();
     assert!(
         backend
@@ -158,12 +239,12 @@ async fn unflushed_event_rank_and_deletion_are_readable_without_waiting_for_writ
 
 #[tokio::test]
 async fn count_is_the_backend_count_and_leaves_out_unapplied_and_ephemeral_writes() {
-    let (_backend, store, started, permit, done) = gated(4);
+    let (_backend, store, started, permit, done) = gated(4, None);
     let author = TestAccount::new("author");
     assert_eq!(store.count(), Ok(0));
-    store.write(&change(&signed(&author, 20001, 1, vec![]).await));
+    store.write(&[change(&signed(&author, 20001, 1, vec![]).await)]);
     let record = signed(&author, KIND_TEXT_NOTE, 1, vec![]).await;
-    store.write(&change(&record));
+    store.write(&[change(&record)]);
     started.recv().unwrap();
     // Queryable, but the backend has not applied it yet.
     assert_eq!(
@@ -181,10 +262,10 @@ async fn count_is_the_backend_count_and_leaves_out_unapplied_and_ephemeral_write
 
 #[tokio::test]
 async fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied() {
-    let (backend, store, started, permit, done) = gated(1);
+    let (backend, store, started, permit, done) = gated(1, None);
 
     let ephemeral = signed(&TestAccount::new("author"), 20001, 1, vec![]).await;
-    store.write(&change(&ephemeral));
+    store.write(&[change(&ephemeral)]);
     assert!(
         store
             .query(&[FilterSnapshot::new().id(ephemeral.id())], None)
@@ -193,7 +274,7 @@ async fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied
     );
 
     let ordinary = signed(&TestAccount::new("other"), KIND_TEXT_NOTE, 1, vec![]).await;
-    store.write(&change(&ordinary));
+    store.write(&[change(&ordinary)]);
 
     // The gate only fires for a write that actually reaches the backend, so this is the
     // ordinary write. The single writer thread drains its channel in order, so by the time
@@ -219,7 +300,7 @@ async fn ephemeral_records_are_never_flushed_even_after_a_later_write_is_applied
 
 #[tokio::test]
 async fn relays_accumulate_and_a_signed_copy_wins_across_unflushed_writes() {
-    let (_backend, store, _started, permit, done) = gated(4);
+    let (_backend, store, _started, permit, done) = gated(4, None);
     let author = TestAccount::new("author");
     let full = signed(&author, KIND_TEXT_NOTE, 1, vec![]).await;
     let unsigned = EventWithRelays {
@@ -233,8 +314,8 @@ async fn relays_accumulate_and_a_signed_copy_wins_across_unflushed_writes() {
         relays: ["wss://two.example".parse().unwrap()].into(),
         ..full.clone()
     };
-    store.write(&change(&unsigned));
-    store.write(&change(&shown));
+    store.write(&[change(&unsigned)]);
+    store.write(&[change(&shown)]);
     let held = store
         .query(&[FilterSnapshot::new().id(full.id())], None)
         .unwrap();
@@ -249,7 +330,7 @@ async fn relays_accumulate_and_a_signed_copy_wins_across_unflushed_writes() {
 
 #[tokio::test]
 async fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
-    let (backend, store, started, permit, done) = gated(4);
+    let (backend, store, started, permit, done) = gated(4, None);
     let author = TestAccount::new("author");
     let first = signed(&author, KIND_METADATA, 1, vec![]).await;
     let second = signed(&author, KIND_METADATA, 2, vec![]).await;
@@ -261,10 +342,10 @@ async fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
     )
     .await;
     let coordinate = first.event.coordinate().unwrap();
-    store.write(&change(&first));
+    store.write(&[change(&first)]);
     started.recv().unwrap();
-    store.write(&change(&second));
-    store.write(&EventChange {
+    store.write(&[change(&second)]);
+    store.write(&[EventChange {
         event: Some(deleter),
         deletes: vec![first.id()],
         mark_deleted: vec![DeletionTarget::Id {
@@ -272,7 +353,7 @@ async fn older_write_completion_keeps_newer_pending_event_rank_and_deletion() {
             author: author.public_key(),
         }],
         ..Default::default()
-    });
+    }]);
     permit.send(()).unwrap();
     done.recv().unwrap();
     // Entering the second physical write proves completion of the first logical overlay.
@@ -312,14 +393,14 @@ async fn replacing_a_version_hard_deletes_the_previous_version_and_multi_filter_
         build(KIND_TEXT_NOTE, 3).await,
         build(KIND_TEXT_NOTE, 4).await,
     );
-    store.write(&change(&v1));
-    store.write(&EventChange {
+    store.write(&[change(&v1)]);
+    store.write(&[EventChange {
         event: Some(v2.clone()),
         replaces: vec![v1.id()],
         ..Default::default()
-    });
+    }]);
     for event in [&note1, &note2] {
-        store.write(&change(event));
+        store.write(&[change(event)]);
     }
     let profiles = FilterSnapshot::new().kind(KIND_METADATA);
     assert_eq!(
@@ -346,10 +427,10 @@ async fn replacing_a_version_hard_deletes_the_previous_version_and_multi_filter_
         vec![note2, v2.clone()]
     );
     // The current version is removed: both broad and ID queries are empty.
-    store.write(&EventChange {
+    store.write(&[EventChange {
         deletes: vec![v2.id()],
         ..Default::default()
-    });
+    }]);
     assert!(store.query(&[profiles], None).unwrap().is_empty());
     assert!(
         store
@@ -361,20 +442,20 @@ async fn replacing_a_version_hard_deletes_the_previous_version_and_multi_filter_
 
 #[tokio::test]
 async fn unflushed_replaces_and_deletes_hide_removed_ids_before_flush() {
-    let (_backend, store, started, permit, done) = gated(4);
+    let (_backend, store, started, permit, done) = gated(4, None);
     let author = TestAccount::new("author");
     let (v1, v2) = (
         signed(&author, KIND_METADATA, 1, vec![]).await,
         signed(&author, KIND_METADATA, 2, vec![]).await,
     );
     let other = signed(&TestAccount::new("other"), KIND_TEXT_NOTE, 3, vec![]).await;
-    store.write(&change(&v1));
-    store.write(&EventChange {
+    store.write(&[change(&v1)]);
+    store.write(&[EventChange {
         event: Some(v2.clone()),
         replaces: vec![v1.id()],
         ..Default::default()
-    });
-    store.write(&change(&other));
+    }]);
+    store.write(&[change(&other)]);
     started.recv().unwrap();
     // Unflushed replacement hides v1 immediately and exposes v2.
     let unknown = signed(&author, KIND_TEXT_NOTE, 9, vec![]).await;
@@ -405,10 +486,10 @@ async fn unflushed_replaces_and_deletes_hide_removed_ids_before_flush() {
         vec![other.clone(), v2.clone()]
     );
     // An unflushed removal hides the ID.
-    store.write(&EventChange {
+    store.write(&[EventChange {
         deletes: vec![v2.id()],
         ..Default::default()
-    });
+    }]);
     assert!(
         store
             .query(&[FilterSnapshot::new().id(v2.id())], None)
@@ -430,12 +511,12 @@ async fn a_superseded_write_leaves_the_pointer_on_the_newer_version() {
     let old = signed(&author, KIND_METADATA, 1, vec![]).await;
     let new = signed(&author, KIND_METADATA, 2, vec![]).await;
     let coordinate = new.event.coordinate().unwrap();
-    store.write(&change(&new));
-    store.write(&EventChange {
+    store.write(&[change(&new)]);
+    store.write(&[EventChange {
         event: Some(old.clone()),
         superseded: true,
         ..Default::default()
-    });
+    }]);
     assert_eq!(
         store.latest(&coordinate).unwrap().latest,
         Some(EventRank::of(&new.event))
@@ -456,9 +537,9 @@ async fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_witho
     let (v1, v2, v3) = (build(1).await, build(3).await, build(5).await);
     let coordinate = v1.event.coordinate().unwrap();
     // v1, v2 stored; a coordinate deletion at 4 removes v2 and leaves v1's row.
-    store.write(&change(&v1));
-    store.write(&change(&v2));
-    store.write(&EventChange {
+    store.write(&[change(&v1)]);
+    store.write(&[change(&v2)]);
+    store.write(&[EventChange {
         event: Some(
             signed(
                 &author,
@@ -474,9 +555,9 @@ async fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_witho
             before: Timestamp::from_secs(4),
         }],
         ..Default::default()
-    });
+    }]);
     // v3 is published and stopped unconfirmed: v1 is under the cutoff, so the pointer is cleared.
-    store.write(&change(&v3));
+    store.write(&[change(&v3)]);
     store.stop(&v3.event, &[]);
     let profiles = FilterSnapshot::new().kind(KIND_METADATA);
     assert!(store.query(&[profiles], None).unwrap().is_empty());
@@ -490,7 +571,7 @@ async fn broad_queries_hide_versions_at_or_before_the_deletion_cutoff_even_witho
 
 #[tokio::test]
 async fn unflushed_stop_clears_the_pointer_and_unmarks_before_the_writer_runs() {
-    let (backend, store, _started, permit, done) = gated(8);
+    let (backend, store, _started, permit, done) = gated(8, None);
     let author = TestAccount::new("author");
     let (v1, v2) = (
         signed(&author, KIND_METADATA, 1, vec![]).await,
@@ -505,7 +586,7 @@ async fn unflushed_stop_clears_the_pointer_and_unmarks_before_the_writer_runs() 
     )
     .await;
     for event in [&v1, &v2] {
-        store.write(&change(event));
+        store.write(&[change(event)]);
         permit.send(()).unwrap();
         done.recv().unwrap();
     }
@@ -519,10 +600,10 @@ async fn unflushed_stop_clears_the_pointer_and_unmarks_before_the_writer_runs() 
             before: Timestamp::from_secs(5),
         },
     ];
-    store.write(&EventChange {
+    store.write(&[EventChange {
         mark_deleted: markers.clone(),
         ..change(&deleter)
-    });
+    }]);
     permit.send(()).unwrap();
     done.recv().unwrap();
     assert_eq!(store.is_deleted(&v1.id(), &author.public_key()), Ok(true));
@@ -550,7 +631,7 @@ async fn unflushed_stop_clears_the_pointer_and_unmarks_before_the_writer_runs() 
 
 #[tokio::test]
 async fn marker_only_writes_and_unmarks_are_visible_in_order() {
-    let (backend, store, started, permit, done) = gated(0);
+    let (backend, store, started, permit, done) = gated(0, None);
     let author = TestAccount::new("author");
     let target = signed(&author, KIND_METADATA, 1, vec![]).await;
     let stopped = signed(&author, KIND_EVENT_DELETION, 2, vec![]).await;
@@ -572,10 +653,10 @@ async fn marker_only_writes_and_unmarks_are_visible_in_order() {
     let cutoff_in_cache = || store.latest(&coordinate).unwrap().deleted_before;
     let cutoff_in_backend = || backend.latest(&coordinate).unwrap().deleted_before;
 
-    store.write(&EventChange {
+    store.write(&[EventChange {
         mark_deleted: vec![exact.clone(), cutoff(2)],
         ..Default::default()
-    });
+    }]);
     started
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
@@ -593,10 +674,10 @@ async fn marker_only_writes_and_unmarks_are_visible_in_order() {
     assert!(exact_in_backend());
     assert_eq!(cutoff_in_backend(), Some(Timestamp::from_secs(2)));
 
-    store.write(&EventChange {
+    store.write(&[EventChange {
         mark_deleted: vec![exact, cutoff(3)],
         ..Default::default()
-    });
+    }]);
     permit.send(()).unwrap();
     done.recv().unwrap();
     // Entering the next write proves the earlier stop's pending operation was retired.
@@ -620,8 +701,8 @@ async fn stopping_a_version_the_pointer_does_not_name_leaves_the_pointer() {
         signed(&author, KIND_METADATA, 2, vec![]).await,
     );
     let coordinate = v1.event.coordinate().unwrap();
-    store.write(&change(&v1));
-    store.write(&change(&v2));
+    store.write(&[change(&v1)]);
+    store.write(&[change(&v2)]);
     store.stop(&v1.event, &[]);
     assert_eq!(
         store.latest(&coordinate).unwrap().latest,
@@ -646,7 +727,7 @@ async fn filters_without_a_limit_get_the_default_and_an_explicit_limit_wins() {
     let store = EventStore::new(SqliteStoreBackend::open(":memory:").unwrap());
     let total = DEFAULT_QUERY_LIMIT as u64 + 5;
     for at in 1..=total {
-        store.write(&change(&signed(&author, KIND_TEXT_NOTE, at, vec![]).await));
+        store.write(&[change(&signed(&author, KIND_TEXT_NOTE, at, vec![]).await)]);
     }
     let newest = store.query(&[FilterSnapshot::new()], None).unwrap();
     assert_eq!(newest.len(), DEFAULT_QUERY_LIMIT);
@@ -679,7 +760,7 @@ async fn a_filter_without_a_limit_naming_ids_gets_its_id_count() {
     for at in 1..=total {
         let record = signed(&author, KIND_TEXT_NOTE, at, vec![]).await;
         ids.push(record.id());
-        store.write(&change(&record));
+        store.write(&[change(&record)]);
     }
     assert_eq!(
         store
@@ -705,7 +786,7 @@ async fn flush_waits_for_all_previously_queued_writes_to_reach_the_backend() {
     let mut records = Vec::new();
     for at in 1..=10 {
         let record = signed(&author, KIND_TEXT_NOTE, at, vec![]).await;
-        store.write(&change(&record));
+        store.write(&[change(&record)]);
         records.push(record);
     }
     store.flush();
@@ -723,7 +804,7 @@ async fn resolve_deletions_verifies_id_author_and_coordinate_cutoff() {
     let alice_profile = signed(&alice, KIND_METADATA, 20, vec![]).await;
     let coord = alice_profile.event.coordinate().unwrap();
     for record in [&alice_note, &bob_note, &alice_profile] {
-        store.write(&change(record));
+        store.write(&[change(record)]);
     }
 
     let targets = vec![
@@ -778,7 +859,7 @@ async fn only_events_seen_on_an_admitted_relay_are_returned() {
     );
     let bare = signed(&author, KIND_TEXT_NOTE, 3, vec![]).await;
     for event in [&first, &second, &bare] {
-        store.write(&change(event));
+        store.write(&[change(event)]);
     }
     let admitted: BTreeSet<_> = [RelayUrl::parse("wss://one.example").unwrap()].into();
     assert_eq!(
@@ -813,9 +894,9 @@ async fn expired_events_are_never_returned_and_do_not_consume_limit_slots() {
     .await;
     let live = signed(&author, KIND_TEXT_NOTE, 2, vec![]).await;
     let older = signed(&author, KIND_TEXT_NOTE, 1, vec![]).await;
-    backend.write(&change(&lapsed)).unwrap();
-    backend.write(&change(&live)).unwrap();
-    backend.write(&change(&older)).unwrap();
+    backend.write(&[change(&lapsed)]).unwrap();
+    backend.write(&[change(&live)]).unwrap();
+    backend.write(&[change(&older)]).unwrap();
     assert_eq!(
         store
             .query(&[FilterSnapshot::new().limit(2)], None)
@@ -837,7 +918,7 @@ async fn expired_events_are_never_returned_and_do_not_consume_limit_slots() {
         vec![Tag::expiration(Timestamp::from_secs(2))],
     )
     .await;
-    store.write(&change(&pending_lapsed));
+    store.write(&[change(&pending_lapsed)]);
     assert_eq!(
         store
             .query(&[FilterSnapshot::new().limit(2)], None)

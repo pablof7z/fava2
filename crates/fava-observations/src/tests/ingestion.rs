@@ -93,25 +93,30 @@ struct Backend {
 }
 impl StoreBackend for Backend {
     type Error = SqliteStoreError;
-    fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
+    fn write(&self, changes: &[EventChange]) -> Result<(), Self::Error> {
         let started = Instant::now();
-        self.sqlite.write(change)?;
+        self.sqlite.write(changes)?;
         let completed = Instant::now();
-        let index = self.progress.committed.fetch_add(1, Ordering::Relaxed);
-        let timing = &self.progress.expected[index];
-        timing.service.store(
-            completed.duration_since(started).as_nanos() as u64,
-            Ordering::Relaxed,
-        );
-        timing.committed.store(
-            completed
-                .duration_since(*timing.start.get().unwrap())
-                .as_nanos() as u64,
-            Ordering::Relaxed,
-        );
-        self.progress.sample();
-        if self.progress.marker_ids.contains(&timing.id) {
-            self.progress.commits.send((timing.id, completed)).unwrap();
+        let first = self
+            .progress
+            .committed
+            .fetch_add(changes.len(), Ordering::Relaxed);
+        for index in first..first + changes.len() {
+            let timing = &self.progress.expected[index];
+            timing.service.store(
+                completed.duration_since(started).as_nanos() as u64,
+                Ordering::Relaxed,
+            );
+            timing.committed.store(
+                completed
+                    .duration_since(*timing.start.get().unwrap())
+                    .as_nanos() as u64,
+                Ordering::Relaxed,
+            );
+            self.progress.sample();
+            if self.progress.marker_ids.contains(&timing.id) {
+                self.progress.commits.send((timing.id, completed)).unwrap();
+            }
         }
         Ok(())
     }
@@ -158,7 +163,7 @@ impl EventCache for Cache {
     fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl> {
         self.store.intended_relays(id)
     }
-    fn write(&self, change: &EventChange) {
+    fn write(&self, change: &[EventChange]) {
         self.store.write(change);
         self.progress.accepted.fetch_add(1, Ordering::Relaxed);
         self.progress.sample();
@@ -482,10 +487,10 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
     let sqlite = SqliteStoreBackend::open(&path).unwrap();
     for record in &corpus.initial {
         sqlite
-            .write(&EventChange {
+            .write(&[EventChange {
                 event: Some(record.clone()),
                 ..Default::default()
-            })
+            }])
             .unwrap();
     }
     let registered_rust_before = super::burst::allocation_stats().0;

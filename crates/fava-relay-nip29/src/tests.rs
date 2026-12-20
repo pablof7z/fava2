@@ -13,7 +13,7 @@ use fava_event_store_memory::MemoryStoreBackend;
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_primitives::{
     ClientMessage, Coordinate, Event, EventId, FilterSnapshot, KIND_AUTH, KIND_EVENT_DELETION,
-    PublicKey, RelayMessage, SingleLetterTag, Tag, Timestamp, decode_relay_message,
+    PublicKey, RelayMessage, RelayUrl, SingleLetterTag, Tag, Timestamp, decode_relay_message,
     encode_client_message,
 };
 use fava_relay_server::{
@@ -26,6 +26,7 @@ use fava_simple_groups::{SimpleGroupAdmins, SimpleGroupMembers, SimpleGroupMetad
 use fava_test_support::TestAccount;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
+use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
@@ -560,13 +561,13 @@ async fn sqlite_startup_reconstruction_bypasses_500_row_default_limit() {
             .finalize(relay_pk)
             .unwrap();
         meta_ev.sig = Some(signer.signature(&meta_ev).await.unwrap());
-        store.write(&EventChange {
+        store.write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::new(meta_ev),
                 relays: BTreeSet::new(),
             }),
             ..Default::default()
-        });
+        }]);
 
         let mut members = BTreeMap::new();
         members.insert(alice.public_key(), vec!["admin".into()]);
@@ -577,13 +578,13 @@ async fn sqlite_startup_reconstruction_bypasses_500_row_default_limit() {
             .finalize(relay_pk)
             .unwrap();
         adm_ev.sig = Some(signer.signature(&adm_ev).await.unwrap());
-        store.write(&EventChange {
+        store.write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::new(adm_ev),
                 relays: BTreeSet::new(),
             }),
             ..Default::default()
-        });
+        }]);
     }
     store.flush();
 
@@ -614,7 +615,7 @@ impl std::error::Error for FaultErr {}
 #[derive(Clone)]
 struct RecordingFaultBackend {
     inner: MemoryStoreBackend,
-    writes: Arc<StdMutex<Vec<EventChange>>>,
+    writes: Arc<StdMutex<Vec<Vec<EventChange>>>>,
     fail_39000_latest: Arc<AtomicBool>,
 }
 
@@ -631,9 +632,9 @@ impl RecordingFaultBackend {
 impl StoreBackend for RecordingFaultBackend {
     type Error = FaultErr;
 
-    fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
-        self.writes.lock().unwrap().push(change.clone());
-        self.inner.write(change).map_err(|never| match never {})
+    fn write(&self, changes: &[EventChange]) -> Result<(), Self::Error> {
+        self.writes.lock().unwrap().push(changes.to_vec());
+        self.inner.write(changes).map_err(|never| match never {})
     }
 
     fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) -> Result<(), Self::Error> {
@@ -760,6 +761,162 @@ async fn query_sub(ws: &mut WsClient, sub_id: &str, filters: Vec<FilterSnapshot>
     }
 }
 
+struct WritePause {
+    submitted: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
+}
+
+struct PauseAfterDeletion {
+    inner: EventStore<MemoryStoreBackend>,
+    target: EventId,
+    pause: StdMutex<Option<WritePause>>,
+}
+
+impl EventCache for PauseAfterDeletion {
+    fn query(
+        &self,
+        filters: &[FilterSnapshot],
+        admitted_relays: Option<&BTreeSet<RelayUrl>>,
+    ) -> Result<Vec<EventWithRelays>, CacheError> {
+        self.inner.query(filters, admitted_relays)
+    }
+
+    fn latest(&self, coordinate: &Coordinate) -> Result<CoordinateState, CacheError> {
+        self.inner.latest(coordinate)
+    }
+
+    fn is_deleted(&self, id: &EventId, author: &PublicKey) -> Result<bool, CacheError> {
+        self.inner.is_deleted(id, author)
+    }
+
+    fn count(&self) -> Result<u64, CacheError> {
+        EventCache::count(&self.inner)
+    }
+
+    fn set_intended_relays(&self, id: EventId, relays: BTreeSet<RelayUrl>) {
+        self.inner.set_intended_relays(id, relays);
+    }
+
+    fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl> {
+        self.inner.intended_relays(id)
+    }
+
+    fn write(&self, changes: &[EventChange]) {
+        self.inner.write(changes);
+        if changes
+            .iter()
+            .any(|change| change.deletes.contains(&self.target))
+        {
+            let pause = self.pause.lock().unwrap().take();
+            if let Some(pause) = pause {
+                let _ = pause.submitted.send(());
+                let _ = pause.resume.blocking_recv();
+            }
+        }
+    }
+
+    fn stop(&self, stopped: &Event, unmark: &[DeletionTarget]) {
+        self.inner.stop(stopped, unmark);
+    }
+
+    fn flush(&self) {
+        self.inner.flush();
+    }
+}
+
+#[tokio::test]
+async fn pinned_message_deletion_is_visible_together_in_one_historical_req() {
+    const TIMEOUT: Duration = Duration::from_secs(5);
+    let alice = TestAccount::new("alice");
+    let note = sign_as(&alice, 9, 1001, vec![Tag::custom("h", ["pizza"])]).await;
+    let (submitted, wait_for_submission) = oneshot::channel();
+    let (resume, wait_for_resume) = oneshot::channel();
+    let store = Arc::new(PauseAfterDeletion {
+        inner: EventStore::new(MemoryStoreBackend::unbounded()),
+        target: note.id,
+        pause: StdMutex::new(Some(WritePause {
+            submitted,
+            resume: wait_for_resume,
+        })),
+    });
+    let server = RelayServer::builder(store.clone());
+    let signer = Arc::new(LocalSigner::generate());
+    let nip29 = Nip29Relay::builder(server.store(), signer).build().unwrap();
+    let pin_filter = FilterSnapshot::new()
+        .author(nip29.relay_pubkey())
+        .kind(KIND_GROUP_PINS)
+        .identifier("pizza");
+    let handle = server
+        .policy(nip29)
+        .build()
+        .bind("127.0.0.1:0")
+        .await
+        .unwrap();
+    let (mut writer, _) = connect_async(handle.url().as_str()).await.unwrap();
+    let (mut reader, _) = connect_async(handle.url().as_str()).await.unwrap();
+
+    let create = sign_as(
+        &alice,
+        KIND_GROUP_CREATE_GROUP,
+        1000,
+        vec![Tag::custom("h", ["pizza"])],
+    )
+    .await;
+    let pin = sign_as(
+        &alice,
+        KIND_GROUP_UPDATE_PIN_LIST,
+        1002,
+        vec![Tag::custom("h", ["pizza"]), Tag::event(note.id)],
+    )
+    .await;
+    for event in [&create, &note, &pin] {
+        assert_eq!(send_event(&mut writer, event).await, (true, String::new()));
+    }
+    store.flush();
+
+    let filters = vec![FilterSnapshot::new().id(note.id), pin_filter];
+    let before = tokio::time::timeout(TIMEOUT, query_sub(&mut reader, "before", filters.clone()))
+        .await
+        .unwrap();
+    assert_eq!(before.len(), 2);
+    assert!(before.iter().any(|event| event.id == note.id));
+    let old_pins = before
+        .iter()
+        .find(|event| event.kind == KIND_GROUP_PINS)
+        .unwrap();
+    assert_eq!(decode_39005(old_pins), vec![PinTarget::Event(note.id)]);
+
+    let delete = sign_as(
+        &alice,
+        KIND_GROUP_DELETE_EVENT,
+        1003,
+        vec![Tag::custom("h", ["pizza"]), Tag::event(note.id)],
+    )
+    .await;
+    let (accepted, after) = tokio::time::timeout(TIMEOUT, async {
+        tokio::join!(send_event(&mut writer, &delete), async {
+            wait_for_submission.await.unwrap();
+            // Hold the publishing session at its first deletion write while this REQ backfills.
+            let records = query_sub(&mut reader, "during", filters).await;
+            resume.send(()).unwrap();
+            records
+        })
+    })
+    .await
+    .expect("delete and overlapping historical REQ must finish");
+    assert_eq!(accepted, (true, String::new()));
+    let [new_pins] = after.as_slice() else {
+        panic!("expected only the replacement pin list, got {after:?}");
+    };
+    assert_eq!(new_pins.kind, KIND_GROUP_PINS);
+    assert_ne!(new_pins.id, old_pins.id);
+    assert!(decode_39005(new_pins).is_empty());
+
+    drop(writer);
+    drop(reader);
+    handle.shutdown().await;
+}
+
 #[tokio::test]
 async fn single_write_atomicity_and_storage_error_on_emitted_39000_aborts_9002() {
     let alice = TestAccount::new("alice");
@@ -828,13 +985,16 @@ async fn single_write_atomicity_and_storage_error_on_emitted_39000_aborts_9002()
             1,
             "9005 must commit in a single store.write"
         );
+        let [change] = recorded[0].as_slice() else {
+            panic!("expected one change for the unpinned note's deletion");
+        };
         assert_eq!(
-            recorded[0].event.as_ref().map(EventWithRelays::id),
+            change.event.as_ref().map(EventWithRelays::id),
             Some(del_ev.id)
         );
-        assert_eq!(recorded[0].deletes, vec![note.id]);
+        assert_eq!(change.deletes, vec![note.id]);
         assert_eq!(
-            recorded[0].mark_deleted,
+            change.mark_deleted,
             vec![DeletionTarget::Id {
                 id: note.id,
                 author: alice.public_key(),
@@ -920,11 +1080,14 @@ async fn single_write_atomicity_and_storage_error_on_emitted_39000_aborts_9002()
             1,
             "9008 must commit in a single store.write"
         );
+        let [change] = recorded[0].as_slice() else {
+            panic!("expected one change for the group's deletion");
+        };
         assert_eq!(
-            recorded[0].event.as_ref().map(EventWithRelays::id),
+            change.event.as_ref().map(EventWithRelays::id),
             Some(del_group.id)
         );
-        assert_eq!(recorded[0].deletes.len(), 4); // 39000..=39003
+        assert_eq!(change.deletes.len(), 4); // 39000..=39003
     }
 
     drop(ws);
@@ -940,13 +1103,13 @@ async fn load_from_store_hardening_orphans_39004_latest_watermark_and_9008_prefi
     let alice = TestAccount::new("alice");
 
     let write_signed = |ev: Event| {
-        store.write(&EventChange {
+        store.write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::new(ev),
                 relays: BTreeSet::new(),
             }),
             ..Default::default()
-        });
+        }]);
     };
     let relay_sign = |kind: u16, ts: u64, tags: Vec<Tag>| {
         let signer = Arc::clone(&signer);
@@ -1004,14 +1167,14 @@ async fn load_from_store_hardening_orphans_39004_latest_watermark_and_9008_prefi
     )
     .await;
     write_signed(ev_39005.clone());
-    store.write(&EventChange {
+    store.write(&[EventChange {
         deletes: vec![ev_39005.id],
         mark_deleted: vec![DeletionTarget::Coordinate {
             coordinate: Coordinate::new(KIND_GROUP_PINS, relay_pk).identifier("valid"),
             before: Timestamp::from_secs(700),
         }],
         ..Default::default()
-    });
+    }]);
 
     // Also test a group where 39005 was removed without deleted_before (only latest.created_at = 650).
     write_signed(
@@ -1025,10 +1188,10 @@ async fn load_from_store_hardening_orphans_39004_latest_watermark_and_9008_prefi
     let ev_39005_latest =
         relay_sign(KIND_GROUP_PINS, 650, build_39005_tags("latest-only", &[])).await;
     write_signed(ev_39005_latest.clone());
-    store.write(&EventChange {
+    store.write(&[EventChange {
         deletes: vec![ev_39005_latest.id],
         ..Default::default()
-    });
+    }]);
 
     // A normal #h event and a stale 9008 tagging "valid".
     let chat_ev = sign_as(&alice, 9, 101, vec![Tag::custom("h", ["valid"])]).await;
@@ -2014,13 +2177,13 @@ async fn foreign_pubkey_39000_and_untagged_management_hidden_by_can_read_event()
         &untagged_9009,
         &ordinary_non_h,
     ] {
-        store.write(&EventChange {
+        store.write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::new(ev.clone()),
                 relays: BTreeSet::new(),
             }),
             ..Default::default()
-        });
+        }]);
     }
     store.flush();
 

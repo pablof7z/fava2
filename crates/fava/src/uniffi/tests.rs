@@ -201,7 +201,7 @@ async fn uniffi_auth_policies_install_shipped_policies_without_mutating_base_bui
     let cache = Arc::new(EventStore::new(MemoryStoreBackend::new(
         NonZeroUsize::new(100).unwrap(),
     )));
-    cache.write(&EventChange {
+    cache.write(&[EventChange {
         event: Some(EventWithRelays {
             event: Arc::new(relay_list),
             relays: std::collections::BTreeSet::new(),
@@ -212,7 +212,7 @@ async fn uniffi_auth_policies_install_shipped_policies_without_mutating_base_bui
         replaces: Vec::new(),
         deletes: Vec::new(),
         mark_deleted: Vec::new(),
-    });
+    }]);
 
     let transport = MockTransport::new();
     let mock = transport.relay(&relay_url);

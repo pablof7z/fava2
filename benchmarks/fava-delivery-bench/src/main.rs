@@ -93,7 +93,7 @@ impl EventCache for Timed {
     fn intended_relays(&self, id: &EventId) -> BTreeSet<RelayUrl> {
         self.inner.intended_relays(id)
     }
-    fn write(&self, c: &EventChange) {
+    fn write(&self, c: &[EventChange]) {
         let t = Instant::now();
         self.inner.write(c);
         self.write_ns

@@ -205,7 +205,7 @@ mod tests {
     }
 
     fn seed_event(cache: &EventStore<MemoryStoreBackend>, event: Event) {
-        cache.write(&EventChange {
+        cache.write(&[EventChange {
             event: Some(EventWithRelays {
                 event: Arc::new(event),
                 relays: std::collections::BTreeSet::new(),
@@ -216,7 +216,7 @@ mod tests {
             replaces: Vec::new(),
             deletes: Vec::new(),
             mark_deleted: Vec::new(),
-        });
+        }]);
     }
 
     #[test]

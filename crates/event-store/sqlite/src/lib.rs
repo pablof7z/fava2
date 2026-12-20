@@ -178,68 +178,73 @@ fn coordinate_state(
 impl StoreBackend for SqliteStoreBackend {
     type Error = SqliteStoreError;
 
-    fn write(&self, change: &EventChange) -> Result<(), Self::Error> {
+    fn write(&self, changes: &[EventChange]) -> Result<(), Self::Error> {
+        if changes.is_empty() {
+            return Ok(());
+        }
         let mut connection = self
             .connection
             .lock()
             .expect("SQLite event store lock poisoned");
         let transaction = connection.transaction()?;
-        if let Some(record) = &change.event {
-            records::write(&transaction, record)?;
-        }
-        if let Some((coordinate, rank)) = pointer(change) {
-            transaction
-                .prepare_cached(
-                    "INSERT INTO coordinates (kind, pubkey, identifier, latest_id, latest_at)
+        for change in changes {
+            if let Some(record) = &change.event {
+                records::write(&transaction, record)?;
+            }
+            if let Some((coordinate, rank)) = pointer(change) {
+                transaction
+                    .prepare_cached(
+                        "INSERT INTO coordinates (kind, pubkey, identifier, latest_id, latest_at)
                  VALUES (?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(kind, pubkey, identifier) DO UPDATE SET
                  latest_id = excluded.latest_id, latest_at = excluded.latest_at",
-                )?
-                .execute(params![
-                    coordinate.kind,
-                    coordinate.public_key.as_bytes(),
-                    coordinate.identifier,
-                    rank.id.to_bytes(),
-                    values::timestamp(rank.created_at)
-                ])?;
-        }
-        for deletion in &change.mark_deleted {
-            match deletion {
-                DeletionTarget::Id { id, author } => {
-                    transaction
+                    )?
+                    .execute(params![
+                        coordinate.kind,
+                        coordinate.public_key.as_bytes(),
+                        coordinate.identifier,
+                        rank.id.to_bytes(),
+                        values::timestamp(rank.created_at)
+                    ])?;
+            }
+            for deletion in &change.mark_deleted {
+                match deletion {
+                    DeletionTarget::Id { id, author } => {
+                        transaction
                         .prepare_cached(
                             "INSERT OR IGNORE INTO deleted_ids (event_id, author) VALUES (?1, ?2)",
                         )?
                         .execute(params![id.as_bytes(), author.as_bytes()])?;
-                }
-                DeletionTarget::Coordinate { coordinate, before } => {
-                    transaction
-                        .prepare_cached(
-                            "INSERT INTO coordinates (kind, pubkey, identifier, deleted_before)
+                    }
+                    DeletionTarget::Coordinate { coordinate, before } => {
+                        transaction
+                            .prepare_cached(
+                                "INSERT INTO coordinates (kind, pubkey, identifier, deleted_before)
                          VALUES (?1, ?2, ?3, ?4)
                          ON CONFLICT(kind, pubkey, identifier) DO UPDATE SET
                          deleted_before = excluded.deleted_before
                          WHERE coordinates.deleted_before IS NULL
                             OR excluded.deleted_before > coordinates.deleted_before",
-                        )?
-                        .execute(params![
-                            coordinate.kind,
-                            coordinate.public_key.as_bytes(),
-                            coordinate.identifier,
-                            values::timestamp(*before)
-                        ])?;
+                            )?
+                            .execute(params![
+                                coordinate.kind,
+                                coordinate.public_key.as_bytes(),
+                                coordinate.identifier,
+                                values::timestamp(*before)
+                            ])?;
+                    }
                 }
             }
-        }
-        for id in change.deletes.iter().chain(&change.replaces) {
-            records::remove(&transaction, id)?;
+            for id in change.deletes.iter().chain(&change.replaces) {
+                records::remove(&transaction, id)?;
+            }
         }
         transaction.commit()?;
         let mut deleted = self
             .deleted
             .write()
             .expect("SQLite deletion index lock poisoned");
-        for target in &change.mark_deleted {
+        for target in changes.iter().flat_map(|change| &change.mark_deleted) {
             if let DeletionTarget::Id { id, author } = target {
                 deleted.insert((*id, *author));
             }
@@ -353,6 +358,7 @@ impl StoreBackend for SqliteStoreBackend {
 mod tests {
     use super::*;
     use fava_event_builder::EventBuilder;
+    use fava_event_store::{EventCache, EventStore};
     use fava_primitives::{
         KIND_EVENT_DELETION, KIND_METADATA, KIND_TEXT_NOTE, RelayUrl, Tag, Timestamp,
     };
@@ -406,12 +412,12 @@ mod tests {
         assert_eq!(backend.count().unwrap(), 0);
         let old = record(&author, 1).await;
         let new = record(&author, 2).await;
-        backend.write(&change(&old)).unwrap();
-        backend.write(&change(&new)).unwrap();
+        backend.write(&[change(&old)]).unwrap();
+        backend.write(&[change(&new)]).unwrap();
         // Both versions of the replaceable event count; the coordinate row does not.
         assert_eq!(backend.count().unwrap(), 2);
         backend
-            .write(&EventChange {
+            .write(&[EventChange {
                 event: Some(deletion(&author, 3, vec![Tag::event(old.id())]).await),
                 deletes: vec![old.id()],
                 mark_deleted: vec![DeletionTarget::Id {
@@ -419,7 +425,7 @@ mod tests {
                     author: author.public_key(),
                 }],
                 ..Default::default()
-            })
+            }])
             .unwrap();
         // The deletion event is an event; its marker and the removed event are not counted.
         assert_eq!(backend.count().unwrap(), 2);
@@ -431,9 +437,9 @@ mod tests {
         let author = TestAccount::new("author");
         let new = record(&author, 2).await;
         let coordinate = new.event.coordinate().unwrap();
-        backend.write(&change(&new)).unwrap();
+        backend.write(&[change(&new)]).unwrap();
         backend
-            .write(&EventChange {
+            .write(&[EventChange {
                 event: Some(deletion(&author, 3, vec![Tag::event(new.id())]).await),
                 deletes: vec![new.id()],
                 mark_deleted: vec![DeletionTarget::Id {
@@ -441,7 +447,7 @@ mod tests {
                     author: author.public_key(),
                 }],
                 ..Default::default()
-            })
+            }])
             .unwrap();
         assert_eq!(
             backend.latest(&coordinate).unwrap().latest,
@@ -472,13 +478,13 @@ mod tests {
             event: Arc::new(event),
             relays: [relay.clone()].into(),
         };
-        backend.write(&change(&unsigned)).unwrap();
+        backend.write(&[change(&unsigned)]).unwrap();
         let signed = EventWithRelays {
             event: Arc::clone(&signed.event),
             relays: [relay].into(),
         };
-        backend.write(&change(&signed)).unwrap();
-        backend.write(&change(&unsigned)).unwrap();
+        backend.write(&[change(&signed)]).unwrap();
+        backend.write(&[change(&unsigned)]).unwrap();
         assert_eq!(
             backend.read(&[FilterSnapshot::new()]).unwrap(),
             vec![signed]
@@ -510,7 +516,7 @@ mod tests {
             event: Arc::new(event),
             relays: Default::default(),
         };
-        let write = |record: EventWithRelays| backend.write(&change(&record)).unwrap();
+        let write = |record: EventWithRelays| backend.write(&[change(&record)]).unwrap();
         let changed = || backend.connection.lock().unwrap().total_changes();
         write(unsigned.clone());
         let inserted = changed();
@@ -587,13 +593,17 @@ mod tests {
              BEGIN SELECT RAISE(ABORT, 'transaction fixture'); END;",
             )
             .unwrap();
-        assert!(backend.write(&update).is_err());
-        assert!(
-            backend
-                .read(&[FilterSnapshot::new().id(event.id())])
-                .unwrap()
-                .is_empty()
-        );
+        // The second change fails after the first inserted a row and updated its coordinate.
+        // Neither one may survive the failure, whether read on disk or through the cache.
+        let batch = [change(&target), update.clone()];
+        let filters = [FilterSnapshot::new().ids([target.id(), event.id()])];
+        assert!(backend.write(&batch).is_err());
+        let cache = EventStore::new(backend.clone());
+        cache.write(&batch);
+        cache.flush();
+        assert!(cache.query(&filters, None).unwrap().is_empty());
+        drop(cache);
+        assert!(backend.read(&filters).unwrap().is_empty());
         assert_eq!(
             backend.latest(&coordinate).unwrap(),
             CoordinateState::default()
@@ -621,7 +631,7 @@ mod tests {
             .unwrap()
             .execute_batch("DROP TRIGGER fail_marker")
             .unwrap();
-        backend.write(&update).unwrap();
+        backend.write(std::slice::from_ref(&update)).unwrap();
         let reopened = SqliteStoreBackend::open(&path).unwrap();
         assert_eq!(
             reopened
@@ -637,10 +647,10 @@ mod tests {
         );
         drop(reopened);
         backend
-            .write(&EventChange {
+            .write(&[EventChange {
                 deletes: vec![event.id()],
                 ..Default::default()
-            })
+            }])
             .unwrap();
         for table in ["events", "event_tags", "event_relays"] {
             assert_eq!(
@@ -702,7 +712,7 @@ mod tests {
         ));
         let backend = SqliteStoreBackend::open(&path).unwrap();
         let record = record(&TestAccount::new("author"), 1).await;
-        backend.write(&change(&record)).unwrap();
+        backend.write(&[change(&record)]).unwrap();
         let _writer = backend.connection.lock().unwrap();
         assert_eq!(
             backend
@@ -763,8 +773,8 @@ mod tests {
         ];
         {
             let backend = SqliteStoreBackend::open(&path).unwrap();
-            backend.write(&change(&record)).unwrap();
-            backend.write(&change(&delete)).unwrap();
+            backend.write(&[change(&record)]).unwrap();
+            backend.write(&[change(&delete)]).unwrap();
             assert!(
                 !backend
                     .is_deleted(&record.id(), &author.public_key())
@@ -772,11 +782,11 @@ mod tests {
             );
             assert_eq!(backend.latest(&coordinate).unwrap().deleted_before, None);
             backend
-                .write(&EventChange {
+                .write(&[EventChange {
                     deletes: vec![record.id()],
                     mark_deleted: markers.clone(),
                     ..Default::default()
-                })
+                }])
                 .unwrap();
         }
         let reopened = SqliteStoreBackend::open(&path).unwrap();
@@ -871,13 +881,13 @@ mod tests {
             relays: [relay].into(),
         };
         let coordinate = old.event.coordinate().unwrap();
-        backend.write(&change(&old)).unwrap();
+        backend.write(&[change(&old)]).unwrap();
         backend
-            .write(&EventChange {
+            .write(&[EventChange {
                 event: Some(new.clone()),
                 replaces: vec![old.id()],
                 ..Default::default()
-            })
+            }])
             .unwrap();
         assert_eq!(backend.count().unwrap(), 1);
         assert!(
