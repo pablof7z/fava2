@@ -54,3 +54,36 @@ fn the_file_is_the_hash_with_the_raw_extension_and_holds_the_plaintext() {
         "plain"
     );
 }
+
+#[test]
+fn readers_see_a_complete_payload_during_concurrent_records() {
+    let store = store("concurrent-records");
+    let reader = key(1);
+    let peer = key(2);
+    let plaintext = "plain".repeat(16_384);
+    store.record(reader, peer, "cipher", &plaintext);
+
+    let ready = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                ready.wait();
+                for _ in 0..64 {
+                    store.record(reader, peer, "cipher", &plaintext);
+                }
+            });
+        }
+        ready.wait();
+        for _ in 0..512 {
+            let actual = store.plaintext(reader, peer, "cipher");
+            assert!(
+                actual.as_deref() == Some(plaintext.as_str()),
+                "read {:?} bytes instead of the full {} bytes",
+                actual.as_ref().map(String::len),
+                plaintext.len()
+            );
+        }
+    });
+
+    std::fs::remove_dir_all(&store.directory).unwrap();
+}
