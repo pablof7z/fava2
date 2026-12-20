@@ -46,6 +46,5 @@ Cargo and `xcodebuild` run with `CC`, `CXX` and `SDKROOT` removed, so a build sc
 (SQLite's) uses that Xcode's clang and SDK and not the Command Line Tools' clang that `tools/bazelw`
 exports for Bazel.
 
-`<out>` is replaced on every run and is build output: do not commit it. Nothing else is
-configurable: another tool, a second module layout or another output shape is another
-subcommand's job.
+`<out>` is generated build output. A successful run replaces it with the complete package.
+Another tool, a second module layout or another output shape belongs in another subcommand.

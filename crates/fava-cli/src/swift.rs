@@ -6,6 +6,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use cargo_metadata::{Metadata, MetadataCommand, Package};
+use tempfile::TempDir;
 use uniffi_bindgen::bindings::{SwiftBindingsOptions, generate_swift_bindings};
 
 /// The name of the Swift package, its library and the target an app imports: the crates'
@@ -39,15 +40,24 @@ pub fn package(native_crate: &Utf8Path, out: &Utf8Path, targets: &[String]) -> R
         .map(|target| build(&manifest, &metadata, target, &library_file, &developer))
         .collect::<Result<Vec<_>>>()?;
 
-    if out.exists() {
-        std::fs::remove_dir_all(out).with_context(|| format!("clearing {out}"))?;
-    }
-    let sources = out.join("Sources").join(PACKAGE);
-    let generated = out.join("Sources").join(GENERATED);
+    let parent = out
+        .parent()
+        .filter(|directory| !directory.as_str().is_empty())
+        .unwrap_or_else(|| Utf8Path::new("."));
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {parent}"))?;
+    let staging = tempfile::Builder::new()
+        .prefix(".fava-swift-")
+        .tempdir_in(parent)
+        .with_context(|| format!("creating package staging directory in {parent}"))?;
+    let package_dir = Utf8Path::from_path(staging.path())
+        .context("the package staging directory must be UTF-8")?
+        .join("package");
+    let sources = package_dir.join("Sources").join(PACKAGE);
+    let generated = package_dir.join("Sources").join(GENERATED);
     for directory in [&sources, &generated] {
         std::fs::create_dir_all(directory).with_context(|| format!("creating {directory}"))?;
     }
-    let headers = out.join("headers");
+    let headers = package_dir.join("headers");
     std::fs::create_dir_all(&headers).with_context(|| format!("creating {headers}"))?;
 
     // Every slice carries the same UniFFI metadata, so the first one describes the API.
@@ -60,11 +70,34 @@ pub fn package(native_crate: &Utf8Path, out: &Utf8Path, targets: &[String]) -> R
     create_xcframework(
         &libraries,
         &headers,
-        &out.join(format!("{FRAMEWORK}.xcframework")),
+        &package_dir.join(format!("{FRAMEWORK}.xcframework")),
         &developer,
     )?;
     std::fs::remove_dir_all(&headers)?;
-    std::fs::write(out.join("Package.swift"), package_swift())?;
+    std::fs::write(package_dir.join("Package.swift"), package_swift())?;
+    install_package(staging, &package_dir, out)
+}
+
+fn install_package(staging: TempDir, package_dir: &Utf8Path, out: &Utf8Path) -> Result<()> {
+    let previous = staging.path().join("previous");
+    let had_previous = out.exists();
+    if had_previous {
+        ensure!(out.is_dir(), "package output {out} is not a directory");
+        std::fs::rename(out, &previous)
+            .with_context(|| format!("moving the old package at {out}"))?;
+    }
+
+    if let Err(error) = std::fs::rename(package_dir, out) {
+        if had_previous && let Err(restore_error) = std::fs::rename(&previous, out) {
+            let recovery = staging.keep().join("previous");
+            bail!(
+                "installing the package at {out} failed: {error}. Restoring it failed: \
+                 {restore_error}. The previous package is at {}",
+                recovery.display()
+            );
+        }
+        return Err(error).with_context(|| format!("installing the package at {out}"));
+    }
     Ok(())
 }
 

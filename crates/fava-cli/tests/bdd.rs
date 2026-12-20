@@ -622,6 +622,13 @@ fn consumer_crate_without_projected(w: &mut W, native: String, staticlib: String
     w.virtual_workspace = false;
 }
 
+#[given(expr = "an existing Swift package at {string}")]
+fn existing_package(w: &mut W, relative: String) {
+    let output = ensure_root(w).join(relative);
+    fs::create_dir_all(&output).expect("create existing package");
+    fs::write(output.join("Package.swift"), "previous package\n").expect("seed previous manifest");
+}
+
 #[given(expr = "a virtual workspace manifest {string}")]
 fn virtual_workspace_manifest(w: &mut W, name: String) {
     w.native_name = name;
@@ -908,6 +915,15 @@ fn temp_dir_cleaned_up(w: &mut W, rel: String) {
         !path.exists(),
         "expected temporary directory {} to be removed",
         path.display()
+    );
+}
+
+#[then("the previous Swift package is still present")]
+fn previous_package_present(w: &mut W) {
+    let manifest = w.out_dir.as_ref().expect("out dir").join("Package.swift");
+    assert_eq!(
+        fs::read_to_string(manifest).expect("read previous package"),
+        "previous package\n"
     );
 }
 

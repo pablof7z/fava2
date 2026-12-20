@@ -11,6 +11,7 @@ Feature: Feature-selected UniFFI Swift packaging
     And workspace crate "fava-profile" has Swift file "FavaProfile.swift" and is linked with UniFFI function "packageProfile"
     And workspace crate "fava-profile" has uniffi.toml hiding "packageProfile" as a package function and omitting argument labels
     And workspace crate "fava-unused" has Swift file "Unused.swift" with its uniffi feature enabled in workspace metadata but is not linked
+    And an existing Swift package at "out"
     When fava-cli swift packages the crate directory to "out" for target "aarch64-apple-darwin"
     Then fava-cli succeeds
     And output "Package.swift" defines package "Fava" with Swift 5 "FavaGenerated", Swift 6 "Fava", and binary target "FavaFFI.xcframework"
@@ -23,8 +24,10 @@ Feature: Feature-selected UniFFI Swift packaging
   @FR-004
   Scenario: Built static library with no projected UniFFI crates is rejected
     Given a consumer native crate "app-native" with staticlib "app_native" linking no projected UniFFI crates
+    And an existing Swift package at "out"
     When fava-cli swift packages the crate directory to "out" for target "aarch64-apple-darwin"
     Then fava-cli fails with message containing "No UniFFI metadata found"
+    And the previous Swift package is still present
 
   # FR-005: 17541/transcript^10416 (2026-08-12)
   @FR-005
