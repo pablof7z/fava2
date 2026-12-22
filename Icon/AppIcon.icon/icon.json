@@ -1,0 +1,43 @@
+{
+  "fill": {
+    "automatic-gradient": "srgb:0.10000,0.36000,0.20000,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "name": "seeds",
+          "image-name": "seeds.svg",
+          "glass": true,
+          "opacity": 1.0
+        },
+        {
+          "name": "pod-shell",
+          "image-name": "pod-shell.svg",
+          "glass": true,
+          "opacity": 0.62
+        },
+        {
+          "name": "pod-back",
+          "image-name": "pod-back.svg",
+          "glass": true,
+          "opacity": 0.38
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.5
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": [
+      "macOS",
+      "iOS"
+    ]
+  }
+}
