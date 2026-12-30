@@ -1260,23 +1260,25 @@ async fn an_eose_that_settles_after_the_last_holder_left_does_not_reach_a_new_ho
         .await
         .unwrap();
     let task = held_task(&session.held).await;
-    // The last holder leaves and an equal request joins before the relay writes anything.
+    // The last holder leaves (an ordinary release with no active batch and no handoff, so its
+    // CLOSE is immediately eligible) and a separate equal request joins after it (which waits
+    // its first-write debounce).
     drop(session.request);
     let rejoined = session.relay.request(
         vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)],
         Default::default(),
     );
+    assert!(matches!(
+        session.writes.recv().await,
+        Some(ClientMessage::Close { subscription_id }) if subscription_id == session.subscription_id
+    ));
     let ClientMessage::Req {
         subscription_id: new_id,
         ..
     } = session.writes.recv().await.unwrap()
     else {
-        panic!("the replacement REQ goes out first");
+        panic!("the new REQ goes out after its debounce");
     };
-    assert!(matches!(
-        session.writes.recv().await,
-        Some(ClientMessage::Close { subscription_id }) if subscription_id == session.subscription_id
-    ));
     // The new holder gets its own subscription id, so the old EOSE has nothing to mark.
     assert_ne!(new_id, session.subscription_id);
     task();

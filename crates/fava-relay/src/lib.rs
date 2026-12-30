@@ -2,7 +2,10 @@
 #![doc = include_str!("../README.md")]
 
 mod auth;
+mod candidates;
 mod cover;
+mod parked;
+mod pending_sends;
 mod relay;
 mod requests;
 mod transport;

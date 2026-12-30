@@ -1,20 +1,221 @@
 //! Which of a relay's open subscriptions cover a new filter, and how a new
 //! filter is folded into a pending one.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use fava_primitives::{EventId, FilterSnapshot, PublicKey, SingleLetterTag};
+use fava_primitives::{EventId, FilterSnapshot, PublicKey, SingleLetterTag, Timestamp};
+
+/// The `(since, until)` time window of a filter.
+pub(crate) type TimeWindow = (Option<Timestamp>, Option<Timestamp>);
 
 /// A set field whose values can be shared between compatible filters.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Field {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum Field {
     Ids,
     Authors,
     Kinds,
     Tag(SingleLetterTag),
 }
 
-fn fields(filter: &FilterSnapshot) -> Vec<Field> {
+/// One typed value belonging to a [`Field`].
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum FieldValue {
+    Id(EventId),
+    Author(PublicKey),
+    Kind(u16),
+    Tag(String),
+}
+
+/// Result of matching an open filter against a coverage query.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CoverageMatch {
+    Full,
+    Partial(Field),
+}
+
+/// Key under which a pending filter can absorb a new filter.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum AbsorbKey {
+    Exact(FilterSnapshot),
+    Elide(Field, FilterSnapshot),
+}
+
+/// Coverage requirements derived once from a requested filter.
+pub(crate) enum CoverageQuery {
+    /// A filter with `limit`: matches only an equal open filter.
+    ExactLimited(FilterSnapshot),
+    /// A filter without `limit`: matches open unlimited filters with equal `(since, until)`.
+    Unlimited {
+        time: TimeWindow,
+        /// Present fields on the query filter and their typed values (empty set for explicit empty).
+        fields: BTreeMap<Field, Vec<FieldValue>>,
+    },
+}
+
+impl CoverageQuery {
+    pub(crate) fn from_filter(filter: &FilterSnapshot) -> Self {
+        if filter.limit.is_some() {
+            return Self::ExactLimited(filter.clone());
+        }
+        let mut field_map = BTreeMap::new();
+        if let Some(ids) = &filter.ids {
+            field_map.insert(
+                Field::Ids,
+                ids.iter().copied().map(FieldValue::Id).collect(),
+            );
+        }
+        if let Some(authors) = &filter.authors {
+            field_map.insert(
+                Field::Authors,
+                authors.iter().copied().map(FieldValue::Author).collect(),
+            );
+        }
+        if let Some(kinds) = &filter.kinds {
+            field_map.insert(
+                Field::Kinds,
+                kinds.iter().copied().map(FieldValue::Kind).collect(),
+            );
+        }
+        for (&tag, values) in &filter.generic_tags {
+            field_map.insert(
+                Field::Tag(tag),
+                values.iter().cloned().map(FieldValue::Tag).collect(),
+            );
+        }
+        Self::Unlimited {
+            time: time_window(filter),
+            fields: field_map,
+        }
+    }
+}
+
+pub(crate) fn time_window(filter: &FilterSnapshot) -> TimeWindow {
+    (filter.since, filter.until)
+}
+
+/// First present set field in `Field` order (including explicitly empty fields).
+pub(crate) fn first_present_field(filter: &FilterSnapshot) -> Option<Field> {
+    if filter.ids.is_some() {
+        return Some(Field::Ids);
+    }
+    if filter.authors.is_some() {
+        return Some(Field::Authors);
+    }
+    if filter.kinds.is_some() {
+        return Some(Field::Kinds);
+    }
+    filter.generic_tags.keys().next().copied().map(Field::Tag)
+}
+
+/// Visits every present field and its typed values on `filter`.
+pub(crate) fn for_each_field_values(
+    filter: &FilterSnapshot,
+    mut visit: impl FnMut(Field, Vec<FieldValue>),
+) {
+    if let Some(ids) = &filter.ids {
+        visit(
+            Field::Ids,
+            ids.iter().copied().map(FieldValue::Id).collect(),
+        );
+    }
+    if let Some(authors) = &filter.authors {
+        visit(
+            Field::Authors,
+            authors.iter().copied().map(FieldValue::Author).collect(),
+        );
+    }
+    if let Some(kinds) = &filter.kinds {
+        visit(
+            Field::Kinds,
+            kinds.iter().copied().map(FieldValue::Kind).collect(),
+        );
+    }
+    for (&tag, values) in &filter.generic_tags {
+        visit(
+            Field::Tag(tag),
+            values.iter().cloned().map(FieldValue::Tag).collect(),
+        );
+    }
+}
+
+/// All absorption keys for `filter`: always `Exact`, plus one `Elide(field, without)` per
+/// present field when `filter.limit.is_none()`.
+pub(crate) fn absorb_keys(filter: &FilterSnapshot) -> Vec<AbsorbKey> {
+    let mut keys = Vec::new();
+    keys.push(AbsorbKey::Exact(filter.clone()));
+    if filter.limit.is_none() {
+        for field in fields(filter) {
+            keys.push(AbsorbKey::Elide(field, without(filter, field)));
+        }
+    }
+    keys
+}
+
+/// Unions `added`'s values for `field` into `target` (both must have `field` present).
+pub(crate) fn union_field(target: &mut FilterSnapshot, added: &FilterSnapshot, field: Field) {
+    match field {
+        Field::Ids => {
+            if let (Some(old), Some(new)) = (target.ids.as_mut(), added.ids.as_ref()) {
+                old.extend(new.iter().copied());
+            }
+        }
+        Field::Authors => {
+            if let (Some(old), Some(new)) = (target.authors.as_mut(), added.authors.as_ref()) {
+                old.extend(new.iter().copied());
+            }
+        }
+        Field::Kinds => {
+            if let (Some(old), Some(new)) = (target.kinds.as_mut(), added.kinds.as_ref()) {
+                old.extend(new.iter().copied());
+            }
+        }
+        Field::Tag(tag) => {
+            if let (Some(old), Some(new)) = (
+                target.generic_tags.get_mut(&tag),
+                added.generic_tags.get(&tag),
+            ) {
+                old.extend(new.iter().cloned());
+            }
+        }
+    }
+}
+
+/// Removes the values of `field` shared with `open` from `rest`, returning whether `rest`'s
+/// value set on `field` is now empty.
+pub(crate) fn subtract_field(
+    rest: &mut FilterSnapshot,
+    open: &FilterSnapshot,
+    field: Field,
+) -> bool {
+    match field {
+        Field::Ids => {
+            let open_vals = open.ids.as_ref().expect("open ids");
+            let values = rest.ids.as_mut().expect("rest ids");
+            values.retain(|value| !open_vals.contains(value));
+            values.is_empty()
+        }
+        Field::Authors => {
+            let open_vals = open.authors.as_ref().expect("open authors");
+            let values = rest.authors.as_mut().expect("rest authors");
+            values.retain(|value| !open_vals.contains(value));
+            values.is_empty()
+        }
+        Field::Kinds => {
+            let open_vals = open.kinds.as_ref().expect("open kinds");
+            let values = rest.kinds.as_mut().expect("rest kinds");
+            values.retain(|value| !open_vals.contains(value));
+            values.is_empty()
+        }
+        Field::Tag(tag) => {
+            let open_vals = open.generic_tags.get(&tag).expect("open tag");
+            let values = rest.generic_tags.get_mut(&tag).expect("rest tag");
+            values.retain(|value| !open_vals.contains(value));
+            values.is_empty()
+        }
+    }
+}
+
+pub(crate) fn fields(filter: &FilterSnapshot) -> Vec<Field> {
     let mut fields = Vec::new();
     if filter.ids.is_some() {
         fields.push(Field::Ids);

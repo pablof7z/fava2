@@ -1326,30 +1326,41 @@ for `Fava::check_connections`). Answered by A67, A68, and [fava](fava.md) A59.
   `{kinds:[1]}` (user ruling, 2026-12-01). Each relay subscription is written as
   its own `REQ` message under its own id. Once written, a relay subscription is never
   merged, narrowed, widened or replaced.
-- A8. A new REQ's filter is compared with every relay subscription on that relay, sent or
-  pending. On current master (`crates/fava-relay/src/cover.rs:117-137, 397-403` and
-  `crates/fava-relay/src/requests.rs:196-205, 256-286`), one covers all of it when every field it
-  constrains (`ids`, `authors`, `kinds`, each single-letter tag) is constrained by the new filter
-  to a subset of its values, so `kinds:[1]` covers `kinds:[1], authors:[a]` and
+- A8. A new REQ's filter is matched against the relay's coverable subscriptions (sent or pending,
+  held, nonexclusive, and not closed) through an ordered posting index (`candidates.rs`) partitioned
+  by `(since, until)` and each open filter's first present typed field (with a direct fieldless
+  posting per time window and an exact index for `limit` filters), rather than scanning every
+  subscription. `cover.rs` defines the coverage relation once: one covers all of it when every
+  field it constrains (`ids`, `authors`, `kinds`, each single-letter tag) is constrained by the new
+  filter to a subset of its values, so `kinds:[1]` covers `kinds:[1], authors:[a]` and
   `kinds:[0,1], authors:[a,b]` covers `kinds:[1], authors:[a]`. **Open follow-up (2026-12-01):**
   On 2026-12-01 the user ruled that `{kinds:[1], authors:[a]}` and `{kinds:[1]}` must not merge
   into one REQ because `{kinds:[1]}` can return fewer events for author `a` (under relay default
-  limits). Existing reverse-order covering in `cover::covers` (`cover.rs:117-137, 397-403`) does
+  limits). Existing reverse-order covering in `cover::covers` does
   exactly that when `{kinds:[1]}` arrives first (pending or open) and `{kinds:[1], authors:[a]}`
   arrives second; reconciling `cover::covers` against the 2026-12-01 ruling is an open follow-up.
   It covers part of it when exactly one such field overlaps only partly and the rest are subsets;
-  the shared values of that field are removed from the new filter. The REQ holds a reference to
-  each covering relay subscription. What remains is joined to a pending relay subscription (A7)
-  or becomes a new one; if nothing remains, nothing is written. `since` and `until` must be
-  equal, as the user said of time windows ("if a filter has since/until that doesn't precisely
-  match the other filter we're comparing against, we determine that's not a match", 2026-08-15
-  11:07, fava); a filter with `limit` is covered only by an equal filter. See A31.
+  the shared values of that field are removed from the new filter in `(numeric subscription id,
+  filter position)` order, reading canonical filters only when subtracting. The REQ holds a
+  reference to each covering relay subscription. What remains is joined to a pending relay
+  subscription via an exact and one-present-field-elided absorption index (A7) or becomes a new
+  one; if nothing remains, nothing is written. `since` and `until` must be equal, as the user said
+  of time windows ("if a filter has since/until that doesn't precisely match the other filter we're
+  comparing against, we determine that's not a match", 2026-08-15 11:07, fava); a filter with
+  `limit` is covered only by an equal filter. See A31.
 - A9. A relay subscription stays open while any REQ references it and is `CLOSE`d when the last
-  one drops. One never written is removed without a message. Events a relay subscription delivered
-  before a REQ referenced it are in the cache, which is [fava-subscriptions](subscriptions.md)' to
-  read. Acquire-before-release holds on the wire too (2026-11-04 agent decision): a `CLOSE` waits
-  for the same debounce deadline as `REQ`s and is written after the `REQ`s of its pass, so a `Req`
-  that moves to a new subscription never leaves the relay without one.
+  one drops. One never exposed on the current connection (including a selected but unstarted REQ
+  cancelled at the writer boundary) is removed without a message. Events a relay subscription
+  delivered before a REQ referenced it are in the cache, which is
+  [fava-subscriptions](subscriptions.md)' to read. Acquire-before-release holds on the wire too
+  (2026-11-04 agent decision; refined for incremental admission): when an exposed subscription
+  transitions to owing a `CLOSE` (no holders and no live fold), it captures its admission time as
+  the active first-write batch deadline (or the current time when no batch is active) and keeps
+  that captured timestamp regardless of later batch rollovers or cancellations. When a demand
+  replaces an exposed subscription via `set_filters`, an explicit replacement handoff blocks that
+  old subscription's `CLOSE` until every still-unwritten replacement `REQ` in the new plan
+  completes on the current connection (retargeted if the demand replans again, and ended if the
+  demand drops), so a `Req` that moves to a new subscription never leaves the relay without one.
 - A10. The relay mints subscription ids: `fava-<n>`,
   from one counter per `Relay`.
 - A11. A REQ's progress is `ReqProgress { state, eose }`. `state` is `ReqState::Pending` (its
@@ -1974,12 +1985,21 @@ the request's callbacks and whether it may share a `REQ`. The relay decides what
 - **Before sending.** New relay subscriptions wait for a few milliseconds from the first one
   (A6). While they wait, compatible filters become one (A7). A REQ made after they were written
   is not added to them.
-- **After sending.** A new REQ is compared with the relay subscriptions already on the relay;
-  it references those that cover part of it, and only what is not covered is sent (A8).
+- **After sending.** A new REQ is matched through the relay's ordered posting index against open
+  and pending relay subscriptions; it references those that cover all or part of it, and only what
+  is not covered is absorbed into a pending filter or sent (A8).
 - **Never replaced.** A relay subscription, once written, keeps its id and filters until its
   last REQ drops and it is `CLOSE`d (A7, A9). It is written again, unchanged, on a new
   connection or after AUTH (A5, A20). A filter that grows ends as one REQ by a new subscription
   under a new id for the union, never by rewriting one (A57).
+
+Internally, `Requests` (`requests.rs`), `FilterCandidates` (`candidates.rs`), and `PendingSends`
+(`pending_sends.rs`) maintain reverse membership links, incremental per-demand progress counters,
+dirty-demand fold reconciliation, per-owner ready queues with writer-boundary cancellation,
+replacement handoffs for `CLOSE` admission, O(1) session liveness counts, a shared AUTH parked-entry
+index (`parked.rs`), keyed reconnect merging, and changed-row snapshot detection so established
+socket operations scale with the affected demands, candidates, holders, and ready frames rather than
+unrelated subscriptions.
 
 A REQ yields no events: what the relay sends goes to `FavaEvents::accept` with the relay as its
 source, and everything that shows events reads them from [fava-events](events.md) (A12). The REQ
