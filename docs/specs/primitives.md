@@ -97,6 +97,12 @@ unknown non-`#` filter keys when decoding wire filters for [fava-relay-server](r
 
 ## Assumptions
 
+- A27. **Scoped filter tag masks (`FilterTagMask`, `PreparedEvent::new_for_mask`, 2026-12-30).**
+  `FilterTagMask` is a 52-bit ASCII single-letter tag bitmask (re-exported at the crate root) and
+  `FilterIndex::tag_mask()` tracks the exact active mask across indexed non-empty filters in O(1).
+  `PreparedEvent::new_for_mask(event, mask)` indexes only tag letters in `mask` (visiting 0 tags
+  when `mask.is_empty()`), and `PreparedEvent::start_for_mask` / `advance_tag_slice` bound raw tag
+  extraction to at most `PreparedEvent::MAX_TAG_VISITS_PER_SLICE` (64) tag visits per slice.
 - A26. **Single-owner inverted `FilterIndex<K>` (2026-12-03, agent placement).**
   `fava-primitives::filter_index` (re-exported at the root as `FilterIndex<K>`) is the single
   inverted filter index shared by `fava-observations` and `fava-relay-server`. Each filter anchors

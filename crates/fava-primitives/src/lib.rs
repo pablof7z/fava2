@@ -20,7 +20,7 @@ pub mod wire;
 
 pub use coordinate::Coordinate;
 pub use error::ParseError;
-pub use filter::{FilterSnapshot, PreparedEvent, matches_filter};
+pub use filter::{FilterSnapshot, FilterTagMask, PreparedEvent, matches_filter};
 pub use filter_index::FilterIndex;
 pub use ids::{EventId, PublicKey, Signature};
 pub use kind::{

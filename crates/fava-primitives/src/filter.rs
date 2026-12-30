@@ -325,12 +325,99 @@ impl<'de> Deserialize<'de> for FilterSnapshot {
     }
 }
 
+/// Bitmask over all 52 ASCII single-letter tags (`a`..=`z`, `A`..=`Z`).
+///
+/// Tracks which tag letters are referenced by active filters so event preparation can skip
+/// irrelevant tags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct FilterTagMask(u64);
+
+impl FilterTagMask {
+    /// No tag letters selected.
+    pub const EMPTY: Self = Self(0);
+    /// Every ASCII single-letter tag selected.
+    pub const ALL: Self = Self((1u64 << 52) - 1);
+
+    /// Creates an empty mask.
+    pub const fn new() -> Self {
+        Self::EMPTY
+    }
+
+    /// Whether no tag letters are present in the mask.
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) const fn bit_index(tag: SingleLetterTag) -> usize {
+        let byte = tag.as_byte();
+        if byte.is_ascii_lowercase() {
+            (byte - b'a') as usize
+        } else {
+            26 + (byte - b'A') as usize
+        }
+    }
+
+    const fn bit(tag: SingleLetterTag) -> u64 {
+        1u64 << Self::bit_index(tag)
+    }
+
+    /// Adds `tag` to the mask.
+    pub const fn insert(&mut self, tag: SingleLetterTag) {
+        self.0 |= Self::bit(tag);
+    }
+
+    /// Returns a copy of the mask with `tag` added.
+    #[must_use]
+    pub const fn with(self, tag: SingleLetterTag) -> Self {
+        Self(self.0 | Self::bit(tag))
+    }
+
+    /// Removes `tag` from the mask.
+    pub const fn remove(&mut self, tag: SingleLetterTag) {
+        self.0 &= !Self::bit(tag);
+    }
+
+    /// Whether `tag` is present in the mask.
+    pub const fn contains(self, tag: SingleLetterTag) -> bool {
+        (self.0 & Self::bit(tag)) != 0
+    }
+
+    /// Whether every letter in `other` is present in `self`.
+    pub const fn contains_all(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Returns the union of two masks.
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Collects every single-letter tag constrained by `filter`.
+    pub fn from_filter(filter: &FilterSnapshot) -> Self {
+        let mut mask = Self::EMPTY;
+        for &letter in filter.generic_tags.keys() {
+            mask.insert(letter);
+        }
+        mask
+    }
+
+    /// Collects every single-letter tag constrained by any filter in `filters`.
+    pub fn from_filters<'a>(filters: impl IntoIterator<Item = &'a FilterSnapshot>) -> Self {
+        let mut mask = Self::EMPTY;
+        for filter in filters {
+            mask = mask.union(Self::from_filter(filter));
+        }
+        mask
+    }
+}
+
 /// Returns whether an event matches one NIP-01 filter, ignoring its limit.
 pub fn matches_filter(event: &Event, filter: &FilterSnapshot) -> bool {
     if filter.generic_tags.is_empty() {
         matches_fields(event, filter)
     } else {
-        PreparedEvent::new(event).matches(filter)
+        PreparedEvent::new_for_mask(event, FilterTagMask::from_filter(filter)).matches(filter)
     }
 }
 
@@ -338,18 +425,86 @@ pub fn matches_filter(event: &Event, filter: &FilterSnapshot) -> bool {
 pub struct PreparedEvent<'a> {
     event: &'a Event,
     tags: BTreeMap<SingleLetterTag, BTreeSet<&'a str>>,
+    mask: FilterTagMask,
+    next_tag_index: usize,
+    visited_tags: usize,
 }
 
 impl<'a> PreparedEvent<'a> {
-    /// Prepares the event's single-letter tag names and first values.
+    /// Maximum number of raw event tags inspected per incremental preparation slice.
+    pub const MAX_TAG_VISITS_PER_SLICE: usize = 64;
+
+    /// Prepares all of the event's single-letter tag names and first values.
     pub fn new(event: &'a Event) -> Self {
-        let mut tags = BTreeMap::<SingleLetterTag, BTreeSet<&str>>::new();
-        for tag in event.tags.iter() {
-            if let (Some(letter), Some(content)) = (tag.single_letter_tag(), tag.content()) {
-                tags.entry(letter).or_default().insert(content);
+        Self::new_for_mask(event, FilterTagMask::ALL)
+    }
+
+    /// Prepares only the event's single-letter tags whose letters appear in `mask`.
+    ///
+    /// When `mask` is empty, no tags on `event` are visited. Extraction advances in slices of
+    /// at most [`Self::MAX_TAG_VISITS_PER_SLICE`] tag visits until all tags are processed.
+    pub fn new_for_mask(event: &'a Event, mask: FilterTagMask) -> Self {
+        let mut prepared = Self::start_for_mask(event, mask);
+        while !prepared.is_complete() {
+            prepared.advance_tag_slice(Self::MAX_TAG_VISITS_PER_SLICE);
+        }
+        prepared
+    }
+
+    /// Starts bounded, resumable tag extraction for `mask` without scanning tags yet.
+    ///
+    /// Call [`Self::advance_tag_slice`] until [`Self::is_complete`] returns `true`.
+    pub fn start_for_mask(event: &'a Event, mask: FilterTagMask) -> Self {
+        let next_tag_index = if mask.is_empty() {
+            event.tags.len()
+        } else {
+            0
+        };
+        Self {
+            event,
+            tags: BTreeMap::new(),
+            mask,
+            next_tag_index,
+            visited_tags: 0,
+        }
+    }
+
+    /// Inspects at most `max_visits.min(Self::MAX_TAG_VISITS_PER_SLICE)` tags from the event,
+    /// indexing only tag letters present in `self.mask()`. Returns the number of tags visited.
+    pub fn advance_tag_slice(&mut self, max_visits: usize) -> usize {
+        if self.is_complete() {
+            return 0;
+        }
+        let budget = max_visits.min(Self::MAX_TAG_VISITS_PER_SLICE);
+        let end = (self.next_tag_index + budget).min(self.event.tags.len());
+        let mut visited = 0;
+        for tag in &self.event.tags[self.next_tag_index..end] {
+            visited += 1;
+            if let Some(letter) = tag.single_letter_tag()
+                && self.mask.contains(letter)
+                && let Some(content) = tag.content()
+            {
+                self.tags.entry(letter).or_default().insert(content);
             }
         }
-        Self { event, tags }
+        self.next_tag_index = end;
+        self.visited_tags += visited;
+        visited
+    }
+
+    /// Whether tag extraction has finished for `self.mask()`.
+    pub fn is_complete(&self) -> bool {
+        self.mask.is_empty() || self.next_tag_index >= self.event.tags.len()
+    }
+
+    /// Total number of raw event tags visited so far.
+    pub fn visited_tags(&self) -> usize {
+        self.visited_tags
+    }
+
+    /// The tag mask this prepared event was built for.
+    pub fn mask(&self) -> FilterTagMask {
+        self.mask
     }
 
     /// The borrowed event.
@@ -365,6 +520,9 @@ impl<'a> PreparedEvent<'a> {
     }
 
     /// Matches one NIP-01 filter using the prepared tags, ignoring the filter's limit.
+    ///
+    /// For parity with [`PreparedEvent::new`], every tag letter constrained by `filter` must be
+    /// included in `self.mask()`.
     pub fn matches(&self, filter: &FilterSnapshot) -> bool {
         matches_fields(self.event, filter)
             && filter.generic_tags.iter().all(|(letter, values)| {

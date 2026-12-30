@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::{EventId, FilterSnapshot, PreparedEvent, PublicKey, SingleLetterTag};
+use crate::{EventId, FilterSnapshot, FilterTagMask, PreparedEvent, PublicKey, SingleLetterTag};
 
 type Posting<K> = BTreeSet<(K, usize)>;
 
@@ -56,6 +56,8 @@ pub struct FilterIndex<K: Ord + Clone> {
     kinds: BTreeMap<u16, Posting<K>>,
     tags: BTreeMap<SingleLetterTag, BTreeMap<String, Posting<K>>>,
     broad: Posting<K>,
+    tag_letter_counts: [usize; 52],
+    tag_mask: FilterTagMask,
 }
 
 impl<K: Ord + Clone> Default for FilterIndex<K> {
@@ -74,7 +76,14 @@ impl<K: Ord + Clone> FilterIndex<K> {
             kinds: BTreeMap::new(),
             tags: BTreeMap::new(),
             broad: BTreeSet::new(),
+            tag_letter_counts: [0; 52],
+            tag_mask: FilterTagMask::EMPTY,
         }
+    }
+
+    /// Active single-letter tag predicates across all indexed (non-empty) filters.
+    pub fn tag_mask(&self) -> FilterTagMask {
+        self.tag_mask
     }
 
     /// Registers or replaces the filters associated with `key`.
@@ -83,6 +92,9 @@ impl<K: Ord + Clone> FilterIndex<K> {
         let mut stored = Vec::with_capacity(filters.len());
         for (slot, filter) in filters.into_iter().enumerate() {
             let anchor = Anchor::of(&filter);
+            if anchor != Anchor::Empty {
+                self.edit_tag_mask(&filter, true);
+            }
             self.edit_anchor((key.clone(), slot), &anchor, true);
             stored.push((filter, anchor));
         }
@@ -94,7 +106,10 @@ impl<K: Ord + Clone> FilterIndex<K> {
         let Some(stored) = self.entries.remove(key) else {
             return false;
         };
-        for (slot, (_, anchor)) in stored.into_iter().enumerate() {
+        for (slot, (filter, anchor)) in stored.into_iter().enumerate() {
+            if anchor != Anchor::Empty {
+                self.edit_tag_mask(&filter, false);
+            }
             self.edit_anchor((key.clone(), slot), &anchor, false);
         }
         true
@@ -144,6 +159,23 @@ impl<K: Ord + Clone> FilterIndex<K> {
             }
         }
         matched
+    }
+
+    fn edit_tag_mask(&mut self, filter: &FilterSnapshot, insert: bool) {
+        for &letter in filter.generic_tags.keys() {
+            let idx = FilterTagMask::bit_index(letter);
+            if insert {
+                if self.tag_letter_counts[idx] == 0 {
+                    self.tag_mask.insert(letter);
+                }
+                self.tag_letter_counts[idx] += 1;
+            } else {
+                self.tag_letter_counts[idx] -= 1;
+                if self.tag_letter_counts[idx] == 0 {
+                    self.tag_mask.remove(letter);
+                }
+            }
+        }
     }
 
     fn edit_anchor(&mut self, entry: (K, usize), anchor: &Anchor, insert: bool) {
@@ -392,5 +424,45 @@ mod tests {
         assert!(!index.remove(&1));
         assert!(index.is_empty());
         assert!(index.kinds.is_empty());
+        assert_eq!(index.tag_mask(), FilterTagMask::EMPTY);
+    }
+
+    #[test]
+    fn tag_mask_tracks_active_filter_tag_letters_across_anchors_and_mutations() {
+        let author = PublicKey::from_byte_array([7; 32]);
+        let mut index = FilterIndex::<usize>::new();
+        assert_eq!(index.tag_mask(), FilterTagMask::EMPTY);
+
+        // Author-anchored filter with a #t predicate still contributes #t to tag_mask.
+        index.insert(1, vec![FilterSnapshot::new().author(author).hashtag("rust")]);
+        assert!(index.tag_mask().contains(SingleLetterTag::LOWERCASE_T));
+        assert!(!index.tag_mask().contains(SingleLetterTag::LOWERCASE_P));
+
+        // Second key adds #p and shares #t.
+        index.insert(
+            2,
+            vec![
+                FilterSnapshot::new()
+                    .hashtag("nostr")
+                    .pubkey(author),
+            ],
+        );
+        assert!(index.tag_mask().contains(SingleLetterTag::LOWERCASE_T));
+        assert!(index.tag_mask().contains(SingleLetterTag::LOWERCASE_P));
+
+        // Empty-anchor filter contributes nothing to tag_mask.
+        let empty_tag =
+            FilterSnapshot::new().custom_tags(SingleLetterTag::LOWERCASE_E, Vec::<String>::new());
+        index.insert(3, vec![empty_tag]);
+        assert!(!index.tag_mask().contains(SingleLetterTag::LOWERCASE_E));
+
+        // Removing key 1 keeps #t because key 2 still needs it.
+        assert!(index.remove(&1));
+        assert!(index.tag_mask().contains(SingleLetterTag::LOWERCASE_T));
+        assert!(index.tag_mask().contains(SingleLetterTag::LOWERCASE_P));
+
+        // Replacing key 2 with kind-only filter clears both #t and #p.
+        index.insert(2, vec![FilterSnapshot::new().kind(KIND_TEXT_NOTE)]);
+        assert_eq!(index.tag_mask(), FilterTagMask::EMPTY);
     }
 }

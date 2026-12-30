@@ -613,6 +613,108 @@ fn prepared_matching_reuses_tag_values_and_preserves_filter_bounds() {
 }
 
 #[test]
+fn prepared_for_mask_matches_parity_and_skips_unmasked_tags() {
+    let other_pk = PublicKey::from_byte_array([9; 32]);
+    let upper_h = SingleLetterTag::from_char('H').unwrap();
+    let event = event(
+        KIND_TEXT_NOTE,
+        42,
+        [
+            Tag::hashtag("rust"),
+            Tag::public_key(other_pk),
+            Tag::identifier("slug"),
+            Tag::custom("H", ["upper"]),
+            Tag::custom("client", ["ignored-multi-char"]),
+        ],
+    );
+
+    let full = PreparedEvent::new(&event);
+    let mask = FilterTagMask::new()
+        .with(SingleLetterTag::LOWERCASE_T)
+        .with(upper_h);
+    let masked = PreparedEvent::new_for_mask(&event, mask);
+
+    // Exact parity on masked letters and field-only filters.
+    let matching_filters = [
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE),
+        FilterSnapshot::new().hashtag("rust"),
+        FilterSnapshot::new().custom_tag(upper_h, "upper"),
+        FilterSnapshot::new()
+            .hashtag("rust")
+            .custom_tag(upper_h, "upper"),
+        FilterSnapshot::new().hashtag("missing"),
+    ];
+    for filter in &matching_filters {
+        assert_eq!(masked.matches(filter), full.matches(filter));
+    }
+
+    // Unmasked tag letters (#p, #d) were skipped and are not indexed.
+    let indexed_letters: std::collections::BTreeSet<_> =
+        masked.tag_values().map(|(letter, _)| letter).collect();
+    assert_eq!(
+        indexed_letters,
+        std::collections::BTreeSet::from([SingleLetterTag::LOWERCASE_T, upper_h])
+    );
+    assert!(full.matches(&FilterSnapshot::new().pubkey(other_pk)));
+    assert!(!masked.matches(&FilterSnapshot::new().pubkey(other_pk)));
+    assert!(full.matches(&FilterSnapshot::new().identifier("slug")));
+    assert!(!masked.matches(&FilterSnapshot::new().identifier("slug")));
+}
+
+#[test]
+fn prepared_for_mask_empty_visits_zero_tags_and_slices_bound_to_64() {
+    let tags: Vec<Tag> = (0..150)
+        .map(|i| {
+            if i == 140 {
+                Tag::hashtag("needle")
+            } else {
+                Tag::custom("x", [format!("v{i}")])
+            }
+        })
+        .collect();
+    let event = event(KIND_TEXT_NOTE, 10, tags);
+
+    // Empty mask visits zero tags.
+    let empty = PreparedEvent::new_for_mask(&event, FilterTagMask::EMPTY);
+    assert!(empty.is_complete());
+    assert_eq!(empty.visited_tags(), 0);
+    assert!(empty.matches(&FilterSnapshot::new().kind(KIND_TEXT_NOTE)));
+
+    // Resumable extraction bounds each slice to <= 64 tag visits even if caller requests more.
+    let mask = FilterTagMask::new().with(SingleLetterTag::LOWERCASE_T);
+    let mut sliced = PreparedEvent::start_for_mask(&event, mask);
+    assert!(!sliced.is_complete());
+    assert_eq!(sliced.visited_tags(), 0);
+
+    let first = sliced.advance_tag_slice(200);
+    assert_eq!(first, PreparedEvent::MAX_TAG_VISITS_PER_SLICE);
+    assert_eq!(first, 64);
+    assert!(!sliced.is_complete());
+
+    let second = sliced.advance_tag_slice(200);
+    assert_eq!(second, 64);
+    assert!(!sliced.is_complete());
+
+    let third = sliced.advance_tag_slice(200);
+    assert_eq!(third, 22);
+    assert!(sliced.is_complete());
+    assert_eq!(sliced.visited_tags(), 150);
+    assert_eq!(sliced.advance_tag_slice(64), 0);
+
+    let target = FilterSnapshot::new().hashtag("needle");
+    assert!(sliced.matches(&target));
+    assert_eq!(
+        sliced.matches(&target),
+        PreparedEvent::new(&event).matches(&target)
+    );
+    // Unmasked 'x' tags were never stored.
+    assert_eq!(
+        sliced.tag_values().collect::<Vec<_>>(),
+        vec![(SingleLetterTag::LOWERCASE_T, "needle")]
+    );
+}
+
+#[test]
 fn an_absent_collection_is_unconstrained_and_an_empty_one_matches_nothing() {
     let event = event(KIND_TEXT_NOTE, 10, [Tag::hashtag("rust")]);
     assert!(matches_filter(&event, &FilterSnapshot::new()));
