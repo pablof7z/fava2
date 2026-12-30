@@ -30,7 +30,10 @@ pub use fava_event_store::CacheError;
 use fava_event_store::EventCache;
 use fava_events::FavaEvents;
 use fava_live::{Input, Live, Value};
-pub use fava_observations::{By, Items, ObservationChange, ObservationChangeCallback, Seen};
+pub use fava_observations::{
+    By, IncompleteReason, Items, ObservationAdmission, ObservationChange,
+    ObservationChangeCallback, ObservationState, Seen,
+};
 use fava_observations::{FavaObservations, Observation};
 pub use fava_primitives::Decrypted;
 use fava_primitives::{Event, PublicKey, RelayUrl};
@@ -862,13 +865,27 @@ impl SubscribeBuilder {
     /// Receives the events the observation selects: the initial ones before [`start`](Self::start)
     /// returns, later added or updated events and removed ids afterwards, serialized.
     pub fn on_change(
-        mut self,
+        self,
         callback: impl Fn(ObservationChange) + Send + Sync + 'static,
+    ) -> Self {
+        self.on_change_admitted(move |change| {
+            callback(change);
+            ObservationAdmission::Accepted
+        })
+    }
+
+    /// Like [`on_change`](Self::on_change), but lets the consumer report non-blocking admission
+    /// (`Accepted`, `Backpressured`, or `Closed`) so slow consumers never stall relay ingest.
+    pub fn on_change_admitted(
+        mut self,
+        callback: impl Fn(ObservationChange) -> ObservationAdmission + Send + Sync + 'static,
     ) -> Self {
         self.on_change = Some(match self.on_change.take() {
             Some(earlier) => Arc::new(move |change: ObservationChange| {
-                earlier(change.clone());
-                callback(change);
+                match earlier(change.clone()) {
+                    ObservationAdmission::Accepted => callback(change),
+                    other => other,
+                }
             }),
             None => Arc::new(callback),
         });
@@ -1057,7 +1074,7 @@ impl SubscribeBuilder {
                 let runtime = runtime.clone();
                 Arc::new(move |change| entered(&runtime, || callback(change)))
             }
-            None => Arc::new(|_| {}),
+            None => Arc::new(|_| ObservationAdmission::Accepted),
         };
         let folded = filter::fold(&filters, &nested);
         let observation = Arc::new(ops.observations.observe(
@@ -1229,6 +1246,15 @@ impl Subscription {
             .demand
             .requests()
             .map(Arc::clone)
+            .keep_alive(Arc::clone(&self.owner))
+    }
+
+    /// Whether the observation's delivery stream is complete or dropped changes under
+    /// backpressure.
+    pub fn observation_state(&self) -> Live<ObservationState> {
+        self.owner
+            .observation
+            .state()
             .keep_alive(Arc::clone(&self.owner))
     }
 

@@ -4,7 +4,9 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use super::selection::Generation;
-use fava_primitives::{EventId, FilterIndex, FilterSnapshot, PreparedEvent, RelayUrl};
+use fava_primitives::{
+    EventId, FilterIndex, FilterSnapshot, FilterTagMask, PreparedEvent, RelayUrl,
+};
 
 pub(super) struct Routing {
     filters: BTreeMap<usize, Registration>,
@@ -13,12 +15,13 @@ pub(super) struct Routing {
     contexts: BTreeMap<usize, Context>,
     relay_contexts: BTreeMap<RelayUrl, BTreeSet<usize>>,
     unscoped: Option<usize>,
-    completed: LruCache<(EventId, usize), ()>,
+    completed: LruCache<(EventId, usize), u64>,
 }
 
 struct Context {
     scope: Option<BTreeSet<RelayUrl>>,
     references: usize,
+    epoch: u64,
     index: FilterIndex<usize>,
 }
 
@@ -39,6 +42,7 @@ impl Default for Routing {
 struct Registration {
     generation: Generation,
     context: usize,
+    epoch: u64,
 }
 
 impl Routing {
@@ -50,7 +54,6 @@ impl Routing {
         scope: Option<&BTreeSet<RelayUrl>>,
     ) {
         self.remove(view);
-        self.completed.clear();
         let scope = scope.cloned();
         let context = if let Some(id) = self.scopes.get(&scope) {
             *id
@@ -73,6 +76,7 @@ impl Routing {
                 Context {
                     scope,
                     references: 0,
+                    epoch: 0,
                     index: FilterIndex::new(),
                 },
             );
@@ -80,6 +84,8 @@ impl Routing {
         };
         let context_state = self.contexts.get_mut(&context).unwrap();
         context_state.references += 1;
+        context_state.epoch += 1;
+        let epoch = context_state.epoch;
         context_state
             .index
             .insert(view, filters.iter().map(|f| (**f).clone()).collect());
@@ -88,6 +94,7 @@ impl Routing {
             Registration {
                 generation,
                 context,
+                epoch,
             },
         );
     }
@@ -96,9 +103,13 @@ impl Routing {
         self.filters[&view].generation
     }
 
+    #[cfg(test)]
+    pub fn view_epoch(&self, view: usize) -> Option<u64> {
+        self.filters.get(&view).map(|reg| reg.epoch)
+    }
+
     pub fn remove(&mut self, view: usize) {
         if let Some(entries) = self.filters.remove(&view) {
-            self.completed.clear();
             let context = self.contexts.get_mut(&entries.context).unwrap();
             context.index.remove(&view);
             context.references -= 1;
@@ -120,7 +131,9 @@ impl Routing {
         }
     }
 
-    pub fn pending(&mut self, event: EventId, relays: &BTreeSet<RelayUrl>) -> Vec<usize> {
+    /// Returns eligible `(context, since_epoch)` pairs that have views registered after the last
+    /// completed epoch for `event`. Contexts whose current epoch is already completed are omitted.
+    pub fn pending(&mut self, event: EventId, relays: &BTreeSet<RelayUrl>) -> Vec<(usize, u64)> {
         let mut eligible = BTreeSet::new();
         eligible.extend(self.unscoped);
         for relay in relays {
@@ -130,8 +143,23 @@ impl Routing {
         }
         eligible
             .into_iter()
-            .filter(|context| self.completed.get(&(event, *context)).is_none())
+            .filter_map(|context| {
+                let current_epoch = self.contexts.get(&context)?.epoch;
+                let completed_epoch = self.completed.get(&(event, context)).copied().unwrap_or(0);
+                (completed_epoch < current_epoch).then_some((context, completed_epoch))
+            })
             .collect()
+    }
+
+    /// Union of active single-letter tag predicates across `contexts`.
+    pub fn tag_mask(&self, contexts: &[(usize, u64)]) -> FilterTagMask {
+        let mut mask = FilterTagMask::EMPTY;
+        for &(context, _) in contexts {
+            if let Some(ctx) = self.contexts.get(&context) {
+                mask = mask.union(ctx.index.tag_mask());
+            }
+        }
+        mask
     }
 
     /// Drops the routing memo of an event that left the observations, so a later arrival of the
@@ -142,24 +170,30 @@ impl Routing {
         }
     }
 
-    pub fn complete(&mut self, event: EventId, contexts: &[usize]) {
-        for context in contexts {
-            self.completed.put((event, *context), ());
+    pub fn complete(&mut self, event: EventId, contexts: &[(usize, u64)]) {
+        for &(context, _) in contexts {
+            if let Some(ctx) = self.contexts.get(&context) {
+                self.completed.put((event, context), ctx.epoch);
+            }
         }
     }
 
     pub fn matching(
         &self,
         prepared: &PreparedEvent<'_>,
-        contexts: &[usize],
+        contexts: &[(usize, u64)],
         holders: Option<&BTreeSet<usize>>,
     ) -> BTreeMap<usize, Vec<usize>> {
         let mut matching = BTreeMap::<usize, Vec<usize>>::new();
-        for context in contexts {
-            let found = self.contexts[context]
+        for &(context, since_epoch) in contexts {
+            let found = self.contexts[&context]
                 .index
                 .matching_slots(prepared, |view| {
                     holders.is_some_and(|holders| holders.contains(view))
+                        || self
+                            .filters
+                            .get(view)
+                            .is_none_or(|reg| reg.epoch <= since_epoch)
                 });
             matching.extend(found);
         }

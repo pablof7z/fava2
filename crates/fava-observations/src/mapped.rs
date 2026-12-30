@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, Timestamp};
 
-use crate::{ObservationChange, ObservationChangeCallback};
+use crate::{ObservationAdmission, ObservationChange, ObservationChangeCallback};
 
 /// What the selected events say about one value: how many name it, and when the newest and the
 /// oldest of them were created.
@@ -136,6 +136,7 @@ where
         if differs {
             version.set(()).expect("open while held");
         }
+        ObservationAdmission::Accepted
     });
     Mapped {
         on_change,

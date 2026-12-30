@@ -174,7 +174,7 @@ async fn observation_burst() {
     for index in 0..16_384u64 {
         let mut id = [0; 32];
         id[..8].copy_from_slice(&index.to_le_bytes());
-        memo.complete(EventId::from_byte_array(id), &[0]);
+        memo.complete(EventId::from_byte_array(id), &[(0, 0)]);
     }
     let full = LIVE_BYTES.load(Ordering::Relaxed) - before;
     println!(
@@ -265,6 +265,7 @@ async fn observation_burst() {
                         true,
                         Arc::new(move |_| {
                             outputs.fetch_add(1, Ordering::Relaxed);
+                            ObservationAdmission::Accepted
                         }),
                     )
                 })

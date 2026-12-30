@@ -46,7 +46,7 @@ regardless of that limit, including arrivals older than the backfill and observa
 ```rust
 use std::sync::Arc;
 use fava_live::Live;
-use fava_observations::FavaObservations;
+use fava_observations::{FavaObservations, ObservationAdmission};
 use fava_primitives::{FilterSnapshot, KIND_TEXT_NOTE};
 # fn example(events: fava_events::FavaEvents) {
 let observations = FavaObservations::new(events);
@@ -61,6 +61,7 @@ let observation = observations.observe(
         for id in &change.removed {
             println!("removed: {id}");
         }
+        ObservationAdmission::Accepted
     }),
 );
 # }

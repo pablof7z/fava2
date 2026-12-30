@@ -11,7 +11,8 @@ use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_events::FavaEvents;
 use fava_live::{Live, Value};
 use fava_observations::{
-    By, FavaObservations, Mapped, Observation, ObservationChange, Seen, mapped,
+    By, FavaObservations, Mapped, Observation, ObservationAdmission, ObservationChange, Seen,
+    mapped,
 };
 use fava_primitives::{
     Coordinate, Event, EventId, FilterSnapshot, KIND_EVENT_DELETION, KIND_TEXT_NOTE, PublicKey,
@@ -261,6 +262,7 @@ impl W {
                 }
                 changes_cb.lock().unwrap().push(change);
                 notify_cb.notify_waiters();
+                ObservationAdmission::Accepted
             }),
         );
         self.observations.insert(

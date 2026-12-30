@@ -509,10 +509,33 @@ async fn relay_admission_persists_and_metadata_only_updates_do_not_wake() {
     source.put(deletion_of(&alice, event.id, 2).await);
     assert!(ids(&view).is_empty());
     view.close();
-    let mut registry = views.inner.lock().unwrap();
-    assert!(registry.holders.is_empty());
-    // Closing the only observation admitted by `a` drops that relay's routing state.
-    assert!(registry.routing.pending(event.id, &[a].into()).is_empty());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let done = {
+            let mut registry = views.inner.lock().unwrap();
+            if registry.views.is_empty() {
+                assert!(registry.holders.is_empty());
+                // Closing the only observation admitted by `a` drops that relay's routing state.
+                assert!(
+                    registry
+                        .routing
+                        .pending(event.id, &[a.clone()].into())
+                        .is_empty()
+                );
+                true
+            } else {
+                false
+            }
+        };
+        if done {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "detached teardown did not finish"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
 }
 
 #[tokio::test]
@@ -882,7 +905,7 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
                 FilterSnapshot::new().limit(0).input(),
                 None,
                 true,
-                Arc::new(|_| {}),
+                Arc::new(|_| ObservationAdmission::Accepted),
             );
             other.close();
             filters
@@ -891,6 +914,7 @@ async fn callback_can_query_open_an_observation_change_filters_and_close_itself(
             if !change.removed.is_empty() {
                 held.lock().unwrap().as_ref().unwrap().close();
             }
+            ObservationAdmission::Accepted
         })
     };
     let observation = registry.observe(filters.live(), None, true, callback);
@@ -966,6 +990,7 @@ async fn callback_filter_changes_refilter_after_delivery_and_invalidate_complete
             filters
                 .set(vec![FilterSnapshot::new().kind(KIND_METADATA)])
                 .unwrap();
+            ObservationAdmission::Accepted
         })
     };
     let view = source.views.0.observe(filters.live(), None, true, callback);
@@ -999,8 +1024,12 @@ async fn callback_registration_clears_completion_before_the_next_duplicate() {
                 FilterSnapshot::new().kind(KIND_TEXT_NOTE).limit(0).input(),
                 None,
                 true,
-                Arc::new(move |change| output.lock().unwrap().push(change)),
+                Arc::new(move |change| {
+                    output.lock().unwrap().push(change);
+                    ObservationAdmission::Accepted
+                }),
             ));
+            ObservationAdmission::Accepted
         })
     };
     let first = registry.observe(
@@ -1028,7 +1057,10 @@ async fn backfill_is_one_change_and_empty_backfill_sends_none() {
     let output = Arc::new(Mutex::new(Vec::new()));
     let collect = |output: &Arc<Mutex<Vec<ObservationChange>>>| {
         let output = Arc::clone(output);
-        Arc::new(move |change| output.lock().unwrap().push(change)) as ObservationChangeCallback
+        Arc::new(move |change| {
+            output.lock().unwrap().push(change);
+            ObservationAdmission::Accepted
+        }) as ObservationChangeCallback
     };
     let empty = source.views.0.observe(
         FilterSnapshot::new().kind(KIND_TEXT_NOTE).input(),
@@ -1128,6 +1160,7 @@ async fn delivered_is_none_while_a_refilter_delivers_and_names_the_filters_after
                 if let Some(delivered) = handle.get() {
                     seen.lock().unwrap().push((*delivered.snapshot()).clone());
                 }
+                ObservationAdmission::Accepted
             }
         }),
     );
@@ -1193,4 +1226,166 @@ async fn query_propagates_cache_error_while_observe_degrades_to_empty_backfill()
         delivered.changed().await.unwrap();
     }
     assert!(ids(&view).is_empty());
+}
+
+#[tokio::test]
+async fn detached_teardown_closes_in_o1_even_while_selection_is_locked() {
+    let source = Source::new();
+    let keys = TestAccount::new("k-teardown");
+    let view = source
+        .views
+        .observe(FilterSnapshot::new().kind(KIND_TEXT_NOTE), None);
+    for ts in 1..=200 {
+        source.put(record(&keys, KIND_TEXT_NOTE, ts, None).await);
+    }
+    assert_eq!(source.views.open(), 1);
+
+    // Hold the view's selection lock to prove `close()` returns immediately without blocking on
+    // selection or registry teardown.
+    let guard = view.inner.selection.lock().unwrap();
+    view.close();
+    assert_eq!(source.views.open(), 0);
+    assert!(view.filters().is_closed());
+    assert!(view.state().is_closed());
+    drop(guard);
+
+    // Wait briefly for the detached teardown worker to drain registry.views/routing/holders.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        let cleaned = {
+            let registry = source.views.inner.lock().unwrap();
+            registry.views.is_empty() && registry.holders.is_empty()
+        };
+        if cleaned {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "detached teardown did not clean up registry"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+
+    // Events arriving after close never reach the closed view.
+    let after = record(&keys, KIND_TEXT_NOTE, 201, None).await;
+    source.put(after);
+    assert_eq!(source.views.open(), 0);
+}
+
+#[tokio::test]
+async fn backpressured_view_does_not_stall_healthy_views_and_drains_on_notify() {
+    let source = Source::new();
+    let keys = TestAccount::new("k-backpressure");
+
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let paused = Arc::new(AtomicBool::new(true));
+    let slow_received = Arc::new(Mutex::new(Vec::<EventId>::new()));
+
+    let slow = source.views.0.observe(
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE).input(),
+        None,
+        true,
+        {
+            let notify = Arc::clone(&notify);
+            let paused = Arc::clone(&paused);
+            let slow_received = Arc::clone(&slow_received);
+            Arc::new(move |change| {
+                if paused.load(Ordering::Acquire) {
+                    return ObservationAdmission::Backpressured(Arc::clone(&notify));
+                }
+                let mut out = slow_received.lock().unwrap();
+                for event in change.added_or_updated {
+                    out.push(event.id);
+                }
+                ObservationAdmission::Accepted
+            })
+        },
+    );
+    let healthy = source
+        .views
+        .observe(FilterSnapshot::new().kind(KIND_TEXT_NOTE), None);
+
+    let mut expected = Vec::new();
+    for ts in 1..=25 {
+        let ev = record(&keys, KIND_TEXT_NOTE, ts, None).await;
+        expected.push(ev.id());
+        source.put(ev);
+    }
+
+    // Healthy view received all 25 events immediately with zero stall.
+    assert_eq!(ids(&healthy).len(), 25);
+    // Slow view is still paused and Complete (25 <= MAX_PENDING_CHANGES).
+    assert!(slow_received.lock().unwrap().is_empty());
+    assert_eq!(*slow.state().snapshot(), ObservationState::Complete);
+
+    // Unpause slow consumer and notify: all 25 pending events drain in FIFO order.
+    paused.store(false, Ordering::Release);
+    notify.notify_one();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    while slow_received.lock().unwrap().len() < 25 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "backpressured view did not drain pending changes"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    assert_eq!(*slow_received.lock().unwrap(), expected);
+    assert_eq!(*slow.state().snapshot(), ObservationState::Complete);
+}
+
+#[tokio::test]
+async fn backpressure_overflow_drops_pending_and_surfaces_incomplete() {
+    let source = Source::new();
+    let keys = TestAccount::new("k-overflow");
+
+    let notify = Arc::new(tokio::sync::Notify::new());
+    let slow = source.views.0.observe_with_capacity(
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE).input(),
+        None,
+        true,
+        8,
+        {
+            let notify = Arc::clone(&notify);
+            Arc::new(move |_| ObservationAdmission::Backpressured(Arc::clone(&notify)))
+        },
+    );
+    let healthy = source
+        .views
+        .observe(FilterSnapshot::new().kind(KIND_TEXT_NOTE), None);
+
+    assert_eq!(*slow.state().snapshot(), ObservationState::Complete);
+
+    // 8 distinct events fit in the bounded in-memory buffer.
+    for ts in 1..=8 {
+        source.put(record(&keys, KIND_TEXT_NOTE, ts, None).await);
+    }
+    assert_eq!(*slow.state().snapshot(), ObservationState::Complete);
+
+    // The 9th distinct event overflows the bounded buffer and transitions to Incomplete.
+    source.put(record(&keys, KIND_TEXT_NOTE, 9, None).await);
+    assert_eq!(
+        *slow.state().snapshot(),
+        ObservationState::Incomplete {
+            reason: IncompleteReason::BackpressureOverflow,
+        }
+    );
+    // Healthy sibling view is completely unaffected.
+    assert_eq!(ids(&healthy).len(), 9);
+}
+
+#[tokio::test]
+async fn admission_closed_closes_view_without_blocking() {
+    let source = Source::new();
+    let keys = TestAccount::new("k-closed-admission");
+    let view = source.views.0.observe(
+        FilterSnapshot::new().kind(KIND_TEXT_NOTE).input(),
+        None,
+        true,
+        Arc::new(|_| ObservationAdmission::Closed),
+    );
+    assert_eq!(source.views.open(), 1);
+    source.put(record(&keys, KIND_TEXT_NOTE, 1, None).await);
+    assert_eq!(source.views.open(), 0);
+    assert!(view.filters().is_closed());
 }

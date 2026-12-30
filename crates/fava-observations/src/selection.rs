@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::ObservationChange;
 use fava_event_model::{EventChange, EventWithRelays};
-use fava_primitives::{Event, EventId, FilterSnapshot, PreparedEvent, RelayUrl};
+use fava_primitives::{Event, EventId, FilterSnapshot, FilterTagMask, PreparedEvent, RelayUrl};
 
 struct Candidate {
     event: Arc<Event>,
@@ -21,6 +21,7 @@ pub(super) struct Generation(usize);
 pub(super) struct Selection {
     generation: Generation,
     filters: Vec<Arc<FilterSnapshot>>,
+    tag_mask: FilterTagMask,
     held: BTreeSet<EventId>,
     /// Held versions that a newer version replaced; only `ids` filters keep them.
     replaced: BTreeSet<EventId>,
@@ -74,15 +75,17 @@ impl Selection {
                 );
             }
         }
+        let tag_mask = FilterTagMask::from_filters(filters.iter().map(Arc::as_ref));
         let mut selected = Self {
             generation,
             filters,
+            tag_mask,
             ..Default::default()
         };
         let mut events = BTreeMap::new();
         for candidate in candidates.into_values() {
             let event = candidate.event;
-            let prepared = PreparedEvent::new(&event);
+            let prepared = PreparedEvent::new_for_mask(&event, tag_mask);
             let matched = selected.filters.iter().any(|filter| {
                 (!candidate.replaced || exact(filter, event.id)) && prepared.matches(filter)
             });
@@ -130,8 +133,18 @@ impl Selection {
             .filter_map(|(slot, filter)| prepared.matches(filter).then_some(slot))
             .collect()
     }
+    pub fn tag_mask(&self) -> FilterTagMask {
+        self.tag_mask
+    }
     pub fn memberships(&self) -> impl Iterator<Item = EventId> + '_ {
         self.held.iter().copied()
+    }
+    pub fn take_memberships(&mut self) -> Vec<EventId> {
+        let held = std::mem::take(&mut self.held);
+        self.replaced.clear();
+        self.unsigned.clear();
+        self.confirmed.clear();
+        held.into_iter().collect()
     }
     pub fn contains(&self, id: &EventId) -> bool {
         self.held.contains(id)

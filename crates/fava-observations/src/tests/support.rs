@@ -204,6 +204,7 @@ impl TestObservations {
                 }
                 selected.sort_by_key(|event| (std::cmp::Reverse(event.created_at), event.id));
                 output.set(Arc::from(selected)).unwrap();
+                ObservationAdmission::Accepted
             }),
         );
         CollectedObservation {

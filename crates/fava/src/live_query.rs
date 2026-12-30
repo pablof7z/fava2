@@ -218,7 +218,7 @@ impl SubscribeBuilder {
                 let f = Arc::clone(&f);
                 move |event| f(event)
             });
-            let builder = builder.on_change(move |change| on_change(change));
+            let builder = builder.on_change_admitted(move |change| on_change(change));
             let subscription = Arc::new(if nested.closed.load(Ordering::SeqCst) {
                 builder.start_closed()
             } else {

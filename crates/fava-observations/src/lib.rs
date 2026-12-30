@@ -3,7 +3,7 @@
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use fava_event_model::EventChange;
@@ -11,6 +11,7 @@ pub use fava_events::CacheError;
 use fava_events::FavaEvents;
 use fava_live::{Live, Value};
 use fava_primitives::{Event, EventId, FilterSnapshot, PreparedEvent, RelayUrl};
+use tokio::sync::Notify;
 
 mod items;
 mod mapped;
@@ -20,6 +21,49 @@ pub use items::Items;
 pub use mapped::{By, Mapped, Seen, Witnesses, mapped, seen_from_witnesses};
 use routing::Routing;
 use selection::{Generation, Selection};
+
+/// Maximum number of distinct pending event changes buffered in memory per view while its
+/// consumer is backpressured before dropping pending changes and surfacing
+/// [`ObservationState::Incomplete`].
+pub const MAX_PENDING_CHANGES: usize = 512;
+
+/// Maximum number of pending event mutations drained in one slice per consumer wakeup.
+const DRAIN_SLICE_LIMIT: usize = 16;
+
+/// Maximum number of held event IDs removed from the shared holder index per teardown slice.
+const TEARDOWN_HOLDER_SLICE: usize = 64;
+
+/// Result of attempting to admit an [`ObservationChange`] into a consumer.
+#[derive(Clone, Debug)]
+pub enum ObservationAdmission {
+    /// The consumer accepted the change.
+    Accepted,
+    /// The consumer cannot accept more changes right now; retry when the notifier fires.
+    Backpressured(Arc<Notify>),
+    /// The consumer has closed and will accept no further changes.
+    Closed,
+}
+
+/// Whether an observation's stream is complete or has dropped changes under backpressure.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ObservationState {
+    /// No changes have been dropped; delivery reflects the full selection.
+    #[default]
+    Complete,
+    /// Bounded in-memory backpressure overflowed and dropped pending changes;
+    /// the consumer must resync.
+    Incomplete {
+        /// Why the observation became incomplete.
+        reason: IncompleteReason,
+    },
+}
+
+/// Why an observation transitioned to [`ObservationState::Incomplete`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IncompleteReason {
+    /// The consumer stayed backpressured until the view's bounded in-memory pending buffer filled.
+    BackpressureOverflow,
+}
 
 /// Everything one store step changed in an observation's selected events: an arriving event
 /// with what it replaces or deletes, a refilter, or the backfill. Never empty when delivered;
@@ -42,13 +86,16 @@ impl ObservationChange {
             .chain(self.removed.iter().copied())
     }
 }
-/// Receives changes for one observation, starting with its backfill.
-pub type ObservationChangeCallback = Arc<dyn Fn(ObservationChange) + Send + Sync>;
+/// Receives changes for one observation, starting with its backfill, and reports admission.
+pub type ObservationChangeCallback =
+    Arc<dyn Fn(ObservationChange) -> ObservationAdmission + Send + Sync>;
 
 /// Shared observation registry and its retained query source.
 #[derive(Clone)]
 pub struct FavaObservations {
     inner: Arc<Mutex<Registry>>,
+    open_views: Arc<AtomicUsize>,
+    teardown: Arc<TeardownQueue>,
     events: FavaEvents,
 }
 #[derive(Default)]
@@ -58,6 +105,67 @@ struct Registry {
     holders: BTreeMap<EventId, BTreeSet<usize>>,
     routing: Routing,
 }
+
+struct TeardownQueue {
+    tx: Mutex<Option<std::sync::mpsc::Sender<Arc<View>>>>,
+}
+
+impl TeardownQueue {
+    fn new() -> Self {
+        Self {
+            tx: Mutex::new(None),
+        }
+    }
+
+    fn enqueue(&self, view: Arc<View>) {
+        let mut guard = self.tx.lock().expect("teardown queue lock poisoned");
+        if let Some(tx) = guard.as_ref()
+            && tx.send(Arc::clone(&view)).is_ok()
+        {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Arc<View>>();
+        let _ = tx.send(view);
+        *guard = Some(tx);
+        drop(guard);
+        let _ = std::thread::Builder::new()
+            .name("fava-observations-teardown".into())
+            .spawn(move || {
+                while let Ok(view) = rx.recv() {
+                    teardown_view(view);
+                }
+            });
+    }
+}
+
+fn teardown_view(view: Arc<View>) {
+    {
+        let Ok(mut registry) = view.registry.lock() else {
+            return;
+        };
+        registry.views.remove(&view.id);
+        registry.routing.remove(view.id);
+    }
+    let held = {
+        let Ok(mut selection) = view.selection.lock() else {
+            return;
+        };
+        selection.take_memberships()
+    };
+    for chunk in held.chunks(TEARDOWN_HOLDER_SLICE) {
+        let Ok(mut registry) = view.registry.lock() else {
+            return;
+        };
+        for id in chunk {
+            unregister(&mut registry.holders, id, view.id);
+        }
+    }
+    if let Ok(mut bp) = view.backpressure.lock() {
+        bp.pending.clear();
+        bp.wait_notify = None;
+    }
+}
+
 impl FavaObservations {
     /// Installs the resolved-change callback on `events`. Create one registry per source;
     /// cloning this handle shares its registry. A second installation panics.
@@ -69,11 +177,16 @@ impl FavaObservations {
                 deliver(&registry, change);
             }
         }));
-        Self { inner, events }
+        Self {
+            inner,
+            open_views: Arc::new(AtomicUsize::new(0)),
+            teardown: Arc::new(TeardownQueue::new()),
+            events,
+        }
     }
     /// Registers a callback before backfilling from the cache, which applies each filter's
-    /// limit. Backfill delivery completes before this returns. Later matching events join
-    /// beyond the backfill limits.
+    /// limit. Backfill delivery completes before this returns unless the consumer signals
+    /// backpressure. Later matching events join beyond the backfill limits.
     /// Relay admission is fixed for the observation's lifetime; `None` admits every relay.
     /// With `backfill` false nothing stored is read, at start or on a filter change: the
     /// observation starts empty, keeps held events that still match, and receives every matching
@@ -83,6 +196,23 @@ impl FavaObservations {
         filters: Live<Vec<FilterSnapshot>>,
         admitted_relays: Option<BTreeSet<RelayUrl>>,
         backfill: bool,
+        on_change: ObservationChangeCallback,
+    ) -> Observation {
+        self.observe_with_capacity(
+            filters,
+            admitted_relays,
+            backfill,
+            MAX_PENDING_CHANGES,
+            on_change,
+        )
+    }
+
+    pub(crate) fn observe_with_capacity(
+        &self,
+        filters: Live<Vec<FilterSnapshot>>,
+        admitted_relays: Option<BTreeSet<RelayUrl>>,
+        backfill: bool,
+        pending_capacity: usize,
         on_change: ObservationChangeCallback,
     ) -> Observation {
         let input = filters;
@@ -98,17 +228,24 @@ impl FavaObservations {
         let view = Arc::new(View {
             id,
             registry: Arc::clone(&self.inner),
+            open_views: Arc::clone(&self.open_views),
+            teardown: Arc::clone(&self.teardown),
             selection: Mutex::new(Selection::default()),
             delivery: Mutex::new(()),
+            backpressure: Mutex::new(BackpressureState::new(pending_capacity)),
+            cancel: Arc::new(Notify::new()),
+            runtime: tokio::runtime::Handle::try_current().ok(),
             on_change,
             filters: Value::new(filters.clone()),
             delivered: Value::new(None),
+            state: Value::new(ObservationState::Complete),
             source: self.events.clone(),
             admitted_relays,
             backfill,
             task: Mutex::new(None),
             closed: AtomicBool::new(false),
         });
+        self.open_views.fetch_add(1, Ordering::AcqRel);
         self.inner
             .lock()
             .expect("observations lock poisoned")
@@ -132,11 +269,7 @@ impl FavaObservations {
     /// How many observations are open: those `observe` returned that are neither closed nor
     /// dropped. A plain read taken when called.
     pub fn open(&self) -> usize {
-        self.inner
-            .lock()
-            .expect("observations lock poisoned")
-            .views
-            .len()
+        self.open_views.load(Ordering::Acquire)
     }
     /// Reads stored events once for what `filters` hold now, newest first, as the cache answers:
     /// it applies each filter's limit (500 when a filter has none), relay admission and version
@@ -174,13 +307,15 @@ fn deliver(inner: &Mutex<Registry>, change: EventChange) {
                 .collect();
             let contexts = registry.routing.pending(record.event.id, &relays);
             if !contexts.is_empty() {
-                let event = prepared.get_or_init(|| PreparedEvent::new(&record.event));
+                let tag_mask = registry.routing.tag_mask(&contexts);
+                let event =
+                    prepared.get_or_init(|| PreparedEvent::new_for_mask(&record.event, tag_mask));
                 affected = registry.routing.matching(
                     event,
                     &contexts,
                     registry.holders.get(&record.event.id),
                 );
-                // Completion precedes user callbacks. A callback changing registrations clears it.
+                // Completion precedes user callbacks. Later inserts bump only their context epoch.
                 registry.routing.complete(record.event.id, &contexts);
             }
         }
@@ -200,11 +335,11 @@ fn deliver(inner: &Mutex<Registry>, change: EventChange) {
         affected
             .into_iter()
             .filter_map(|(id, slots)| {
-                Some((
-                    registry.views.get(&id)?.upgrade()?,
-                    slots,
-                    registry.routing.generation(id),
-                ))
+                let view = registry.views.get(&id)?.upgrade()?;
+                if view.closed.load(Ordering::Acquire) {
+                    return None;
+                }
+                Some((view, slots, registry.routing.generation(id)))
             })
             .collect::<Vec<_>>()
     };
@@ -228,8 +363,13 @@ impl Observation {
     pub fn delivered(&self) -> Live<Option<Vec<FilterSnapshot>>> {
         self.inner.delivered.live()
     }
-    /// Stops delivery and live refiltering, closes `filters()`, and removes registrations.
-    /// Dropping the observation performs the same operation.
+    /// Whether this observation's delivery stream is complete or dropped changes under
+    /// backpressure.
+    pub fn state(&self) -> Live<ObservationState> {
+        self.inner.state.live()
+    }
+    /// Stops delivery and live refiltering in O(1), closes `filters()`, and drains registration
+    /// cleanup asynchronously. Dropping the observation performs the same operation.
     pub fn close(&self) {
         self.inner.close();
     }
@@ -239,14 +379,161 @@ impl Drop for Observation {
         self.inner.close();
     }
 }
+
+enum PendingEntry {
+    AddedOrUpdated(Arc<Event>),
+    Removed(EventId),
+}
+
+impl PendingEntry {
+    fn id(&self) -> EventId {
+        match self {
+            Self::AddedOrUpdated(event) => event.id,
+            Self::Removed(id) => *id,
+        }
+    }
+}
+
+struct PendingBuffer {
+    next_seq: u64,
+    entries: BTreeMap<u64, PendingEntry>,
+    by_id: BTreeMap<EventId, u64>,
+    capacity: usize,
+}
+
+impl PendingBuffer {
+    fn new(capacity: usize) -> Self {
+        Self {
+            next_seq: 0,
+            entries: BTreeMap::new(),
+            by_id: BTreeMap::new(),
+            capacity,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.by_id.clear();
+    }
+
+    fn push_change(&mut self, change: ObservationChange) -> Result<(), ()> {
+        let mut new_ids = 0usize;
+        for id in &change.removed {
+            if !self.by_id.contains_key(id) {
+                new_ids += 1;
+            }
+        }
+        for event in &change.added_or_updated {
+            if !self.by_id.contains_key(&event.id) {
+                new_ids += 1;
+            }
+        }
+        if self.entries.len() + new_ids > self.capacity {
+            self.clear();
+            return Err(());
+        }
+        for id in change.removed {
+            self.upsert(id, PendingEntry::Removed(id));
+        }
+        for event in change.added_or_updated {
+            let id = event.id;
+            self.upsert(id, PendingEntry::AddedOrUpdated(event));
+        }
+        Ok(())
+    }
+
+    fn upsert(&mut self, id: EventId, entry: PendingEntry) {
+        if let Some(&seq) = self.by_id.get(&id) {
+            self.entries.insert(seq, entry);
+        } else {
+            let seq = self.next_seq;
+            self.next_seq += 1;
+            self.entries.insert(seq, entry);
+            self.by_id.insert(id, seq);
+        }
+    }
+
+    fn take_slice(&mut self, max_entries: usize) -> Vec<(u64, PendingEntry)> {
+        let mut taken = Vec::with_capacity(max_entries.min(self.entries.len()));
+        for _ in 0..max_entries {
+            let Some((seq, entry)) = self.entries.pop_first() else {
+                break;
+            };
+            self.by_id.remove(&entry.id());
+            taken.push((seq, entry));
+        }
+        taken
+    }
+
+    fn restore_front(&mut self, entries: Vec<(u64, PendingEntry)>) -> Result<(), ()> {
+        let mut needed = 0usize;
+        for (_, entry) in &entries {
+            if !self.by_id.contains_key(&entry.id()) {
+                needed += 1;
+            }
+        }
+        if self.entries.len() + needed > self.capacity {
+            self.clear();
+            return Err(());
+        }
+        for (seq, entry) in entries {
+            let id = entry.id();
+            if self.by_id.contains_key(&id) {
+                // A newer mutation for this ID arrived while `on_change` ran.
+                continue;
+            }
+            self.entries.insert(seq, entry);
+            self.by_id.insert(id, seq);
+        }
+        Ok(())
+    }
+}
+
+fn slice_to_change(slice: &[(u64, PendingEntry)]) -> ObservationChange {
+    let mut change = ObservationChange::default();
+    for (_, entry) in slice {
+        match entry {
+            PendingEntry::AddedOrUpdated(event) => change.added_or_updated.push(Arc::clone(event)),
+            PendingEntry::Removed(id) => change.removed.push(*id),
+        }
+    }
+    change
+}
+
+struct BackpressureState {
+    pending: PendingBuffer,
+    drain_active: bool,
+    wait_notify: Option<Arc<Notify>>,
+}
+
+impl BackpressureState {
+    fn new(capacity: usize) -> Self {
+        Self {
+            pending: PendingBuffer::new(capacity),
+            drain_active: false,
+            wait_notify: None,
+        }
+    }
+}
+
 struct View {
     id: usize,
     registry: Arc<Mutex<Registry>>,
+    open_views: Arc<AtomicUsize>,
+    teardown: Arc<TeardownQueue>,
     selection: Mutex<Selection>,
     delivery: Mutex<()>,
+    backpressure: Mutex<BackpressureState>,
+    cancel: Arc<Notify>,
+    runtime: Option<tokio::runtime::Handle>,
     on_change: ObservationChangeCallback,
     filters: Value<Vec<FilterSnapshot>>,
     delivered: Value<Option<Vec<FilterSnapshot>>>,
+    state: Value<ObservationState>,
     source: FavaEvents,
     admitted_relays: Option<BTreeSet<RelayUrl>>,
     backfill: bool,
@@ -254,7 +541,7 @@ struct View {
     closed: AtomicBool,
 }
 impl View {
-    fn refilter(&self, filters: &[FilterSnapshot]) {
+    fn refilter(self: &Arc<Self>, filters: &[FilterSnapshot]) {
         let _delivery = self
             .delivery
             .lock()
@@ -303,6 +590,9 @@ impl View {
                     backfill.extend(extra);
                 }
             }
+            if self.closed.load(Ordering::Acquire) {
+                return;
+            }
             let (next, events) = selection.backfilled(
                 generation,
                 prepared_filters,
@@ -329,7 +619,7 @@ impl View {
         let _ = self.delivered.set(Some(filters.to_vec()));
     }
     fn apply<'a>(
-        &self,
+        self: &Arc<Self>,
         change: &'a EventChange,
         slots: &[usize],
         generation: Generation,
@@ -356,8 +646,16 @@ impl View {
                         })
                 }) {
                 let event = &change.event.as_ref().unwrap().event;
-                let event = prepared.get_or_init(|| PreparedEvent::new(event));
-                rematched = selection.matching(event);
+                let needed_mask = selection.tag_mask();
+                let local_prepared;
+                let prepared_ref = match prepared.get() {
+                    Some(existing) if existing.mask().contains_all(needed_mask) => existing,
+                    _ => {
+                        local_prepared = PreparedEvent::new_for_mask(event, needed_mask);
+                        &local_prepared
+                    }
+                };
+                rematched = selection.matching(prepared_ref);
                 rematched.as_slice()
             } else {
                 slots
@@ -369,19 +667,75 @@ impl View {
         };
         self.emit(delta);
     }
-    fn emit(&self, change: ObservationChange) {
-        if !change.is_empty() && !self.closed.load(Ordering::Acquire) {
-            (self.on_change)(change);
+    fn emit(self: &Arc<Self>, change: ObservationChange) {
+        if change.is_empty() || self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let parked = {
+            let mut bp = self
+                .backpressure
+                .lock()
+                .expect("backpressure lock poisoned");
+            if !bp.pending.is_empty() || bp.drain_active {
+                let overflowed = bp.pending.push_change(change).is_err();
+                drop(bp);
+                if overflowed {
+                    self.mark_incomplete(IncompleteReason::BackpressureOverflow);
+                }
+                return;
+            }
+            change
+        };
+        match (self.on_change)(parked.clone()) {
+            ObservationAdmission::Accepted => {}
+            ObservationAdmission::Closed => {
+                self.close();
+            }
+            ObservationAdmission::Backpressured(notify) => {
+                let (overflowed, should_spawn) = {
+                    let mut bp = self
+                        .backpressure
+                        .lock()
+                        .expect("backpressure lock poisoned");
+                    if self.closed.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let overflowed = bp.pending.push_change(parked).is_err();
+                    if overflowed {
+                        bp.wait_notify = None;
+                        (true, false)
+                    } else {
+                        bp.wait_notify = Some(notify);
+                        let should_spawn = !bp.drain_active && self.runtime.is_some();
+                        if should_spawn {
+                            bp.drain_active = true;
+                        }
+                        (false, should_spawn)
+                    }
+                };
+                if overflowed {
+                    self.mark_incomplete(IncompleteReason::BackpressureOverflow);
+                } else if should_spawn && let Some(handle) = &self.runtime {
+                    handle.spawn(drain_pending(Arc::clone(self)));
+                }
+            }
         }
     }
-    fn close(&self) {
+    fn mark_incomplete(&self, reason: IncompleteReason) {
+        if self.closed.load(Ordering::Acquire) {
+            return;
+        }
+        let next = ObservationState::Incomplete { reason };
+        if *self.state.snapshot() != next {
+            let _ = self.state.set(next);
+        }
+    }
+    fn close(self: &Arc<Self>) {
         if self.closed.swap(true, Ordering::AcqRel) {
             return;
         }
-        let selection = self
-            .selection
-            .lock()
-            .expect("observation transition lock poisoned");
+        self.open_views.fetch_sub(1, Ordering::AcqRel);
+        self.cancel.notify_waiters();
         if let Some(task) = self
             .task
             .lock()
@@ -394,14 +748,114 @@ impl View {
         // A refilter that was mid-delivery cannot write its `Some` once closed, so write it here.
         let _ = self.delivered.set(Some(self.filters.snapshot().to_vec()));
         self.delivered.close();
-        let mut registry = self.registry.lock().expect("observations lock poisoned");
-        registry.views.remove(&self.id);
-        registry.routing.remove(self.id);
-        for id in selection.memberships() {
-            unregister(&mut registry.holders, &id, self.id);
+        self.state.close();
+        self.teardown.enqueue(Arc::clone(self));
+    }
+}
+
+async fn drain_pending(view: Arc<View>) {
+    loop {
+        let notify = {
+            let mut bp = view
+                .backpressure
+                .lock()
+                .expect("backpressure lock poisoned");
+            if view.closed.load(Ordering::Acquire) || bp.pending.is_empty() {
+                bp.pending.clear();
+                bp.wait_notify = None;
+                bp.drain_active = false;
+                return;
+            }
+            bp.wait_notify.take()
+        };
+        if let Some(notify) = notify {
+            let cancelled = view.cancel.notified();
+            tokio::pin!(cancelled);
+            cancelled.as_mut().enable();
+            if view.closed.load(Ordering::Acquire) {
+                let mut bp = view
+                    .backpressure
+                    .lock()
+                    .expect("backpressure lock poisoned");
+                bp.pending.clear();
+                bp.wait_notify = None;
+                bp.drain_active = false;
+                return;
+            }
+            tokio::select! {
+                biased;
+                _ = &mut cancelled => {
+                    let mut bp = view
+                        .backpressure
+                        .lock()
+                        .expect("backpressure lock poisoned");
+                    bp.pending.clear();
+                    bp.wait_notify = None;
+                    bp.drain_active = false;
+                    return;
+                }
+                _ = notify.notified() => {}
+            }
+        }
+        let _delivery = view
+            .delivery
+            .lock()
+            .expect("observation delivery lock poisoned");
+        let popped = {
+            let mut bp = view
+                .backpressure
+                .lock()
+                .expect("backpressure lock poisoned");
+            if view.closed.load(Ordering::Acquire) {
+                bp.pending.clear();
+                bp.wait_notify = None;
+                bp.drain_active = false;
+                return;
+            }
+            bp.pending.take_slice(DRAIN_SLICE_LIMIT)
+        };
+        if popped.is_empty() {
+            let mut bp = view
+                .backpressure
+                .lock()
+                .expect("backpressure lock poisoned");
+            bp.drain_active = false;
+            return;
+        }
+        let change = slice_to_change(&popped);
+        let admission = (view.on_change)(change);
+        drop(_delivery);
+        match admission {
+            ObservationAdmission::Accepted => {
+                tokio::task::yield_now().await;
+            }
+            ObservationAdmission::Backpressured(next_notify) => {
+                let overflowed = {
+                    let mut bp = view
+                        .backpressure
+                        .lock()
+                        .expect("backpressure lock poisoned");
+                    if view.closed.load(Ordering::Acquire) {
+                        bp.pending.clear();
+                        bp.wait_notify = None;
+                        bp.drain_active = false;
+                        return;
+                    }
+                    bp.wait_notify = Some(next_notify);
+                    bp.pending.restore_front(popped).is_err()
+                };
+                if overflowed {
+                    view.mark_incomplete(IncompleteReason::BackpressureOverflow);
+                }
+            }
+            ObservationAdmission::Closed => {
+                view.close();
+                return;
+            }
         }
     }
 }
+
 impl Registry {
     fn memberships(
         &mut self,

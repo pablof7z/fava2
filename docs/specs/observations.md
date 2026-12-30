@@ -338,6 +338,33 @@ bindings continue receiving online relay events (A26).
 
 ## Assumptions
 
+- A27. **Per-view-epoch routing, filter-mask preparation, detached teardown, and bounded in-memory
+  backpressure (2026-12-30; updates A11, A15, A16).**
+  - **Per-view-epoch routing (`routing.rs`)**: Each relay-admission context tracks a monotonic
+    `epoch` incremented only on `insert` into that context (not on `remove`), and each view records
+    the epoch at which it was registered. The completion LRU stores `(EventId, context) ->
+    completed_epoch` instead of clearing globally on every insert/remove: removing a view preserves
+    all completed epochs, and inserting a new view in one context evaluates only views with
+    `view.epoch > completed_epoch` in that context while leaving other contexts untouched.
+  - **Filter-mask event preparation**: Routing computes the active `FilterTagMask` across pending
+    contexts via `FilterIndex::tag_mask()` and builds `PreparedEvent::new_for_mask` instead of
+    scanning every tag on every event. Backfill and rematch paths do the same against the view's
+    own `FilterTagMask`.
+  - **Detached O(1) teardown**: `Observation::close()` (and `Drop`) flips the closed flag,
+    decrements the atomic `open()` counter, aborts any refilter task, wakes/cancels backpressure
+    draining, closes `filters()`/`delivered()`/`state()`, and enqueues registry/routing/holder
+    cleanup onto a background teardown worker that drains holder removals in bounded slices (64
+    IDs per lock acquisition) without blocking the caller.
+  - **Non-blocking admission & bounded in-memory drop-and-resync**: `ObservationChangeCallback`
+    returns `ObservationAdmission` (`Accepted`, `Backpressured(Arc<Notify>)`, or `Closed`).
+    Per the user's explicit choice ("The simpler version", no SQLite/disk spill), when a view is
+    backpressured its pending mutations coalesce in a bounded in-memory buffer capped at
+    `MAX_PENDING_CHANGES` (512) and drain asynchronously in slices of 16 on `Notify` wakeup so
+    `deliver()` never stalls sibling views. If the bounded buffer overflows, pending changes are
+    dropped and `Observation::state()` (`Live<ObservationState>`) transitions to
+    `ObservationState::Incomplete { reason: IncompleteReason::BackpressureOverflow }` so the
+    consumer knows to resync.
+
 - A26. **`FilterIndex` delegation, `Result` on `query()`, and infallible `observe()` (2026-12-03;
   updates A11, A12).**
   - **Shared `FilterIndex` delegation**: `fava-observations`' per-scope routing table delegates

@@ -9,7 +9,7 @@ use fava_event_store_memory::MemoryStoreBackend;
 use fava_event_store_sqlite::SqliteStoreBackend;
 use fava_events::FavaEvents;
 use fava_live::Live;
-use fava_observations::FavaObservations;
+use fava_observations::{FavaObservations, ObservationAdmission};
 use fava_primitives::{
     Coordinate, Event, EventId, FilterSnapshot, KIND_TEXT_NOTE, PublicKey, RelayUrl, Tag,
     Timestamp, matches_filter,
@@ -321,6 +321,7 @@ fn run(
             true,
             Arc::new(move |_| {
                 c.fetch_add(1, Ordering::Relaxed);
+                ObservationAdmission::Accepted
             }),
         ));
     }

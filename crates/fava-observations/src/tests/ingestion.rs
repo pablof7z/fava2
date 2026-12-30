@@ -543,7 +543,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
             Arc::new(move |change| {
                 let phase = active.load(Ordering::Relaxed);
                 if phase == usize::MAX {
-                    return;
+                    return ObservationAdmission::Accepted;
                 }
                 let phase = &corpus.phases[phase];
                 for event in &change.added_or_updated {
@@ -562,6 +562,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
                         .expect("unexpected workload output");
                     phase.timings[slot].visible();
                 }
+                ObservationAdmission::Accepted
             }),
         ));
     }
@@ -580,6 +581,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
                 for id in &change.removed {
                     phase.timings[phase.removed[id]].visible();
                 }
+                ObservationAdmission::Accepted
             }),
         ));
     }
@@ -594,6 +596,7 @@ async fn run(count: usize, keys: &[TestAccount], a: &RelayUrl, b: &RelayUrl) {
             for event in change.added_or_updated {
                 completed.send((event.id, Instant::now())).unwrap();
             }
+            ObservationAdmission::Accepted
         }),
     );
     println!(
