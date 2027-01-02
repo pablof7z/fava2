@@ -81,6 +81,20 @@ impl ParseError {
 
 #[fava_uniffi::export]
 impl Event {
+    /// Reads an event object. Verification is separate from decoding.
+    #[uniffi::constructor(name = "fromJSON")]
+    fn uniffi_from_json(text: String) -> Result<Arc<Self>, Arc<ParseError>> {
+        serde_json::from_str(&text)
+            .map(Arc::new)
+            .map_err(|_| Arc::new(ParseError::new("malformed event JSON")))
+    }
+
+    /// The event object in Nostr's JSON format.
+    #[uniffi::method(name = "json")]
+    fn uniffi_json(&self) -> String {
+        serde_json::to_string(self).expect("serializing a Nostr event does not fail")
+    }
+
     #[uniffi::method(name = "id")]
     fn uniffi_id(&self) -> EventId {
         self.id

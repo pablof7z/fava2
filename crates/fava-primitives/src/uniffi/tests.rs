@@ -1,6 +1,6 @@
 use uniffi::{Lift, Lower};
 
-use crate::{Coordinate, EventId, PublicKey, RelayUrl, Signature, Timestamp, UniFfiTag};
+use crate::{Coordinate, Event, EventId, PublicKey, RelayUrl, Signature, Timestamp, UniFfiTag};
 
 /// Crosses `value` to Swift as a handle and back, as a record field does.
 fn through_handle<T>(value: T) -> T
@@ -64,4 +64,24 @@ fn a_timestamp_crosses_as_whole_seconds() {
         <u64 as Lift<UniFfiTag>>::try_lift(lowered).unwrap(),
         1_700_000_000
     );
+}
+
+#[test]
+fn event_json_preserves_fields_without_verifying_the_event() {
+    let text = serde_json::json!({
+        "id": "00".repeat(32),
+        "pubkey": "ab".repeat(32),
+        "created_at": 10,
+        "kind": 9,
+        "tags": [["h", "group"]],
+        "content": "Hi \\there\nfriend",
+        "sig": null,
+    });
+    let event = Event::uniffi_from_json(text.to_string()).unwrap();
+    assert!(event.verify().is_err());
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&event.uniffi_json()).unwrap(),
+        text
+    );
+    assert!(Event::uniffi_from_json("{\"id\":\"invalid\"}".into()).is_err());
 }

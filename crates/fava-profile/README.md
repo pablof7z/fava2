@@ -114,5 +114,8 @@ let name = profile.snapshot().as_ref().as_ref().and_then(|profile| profile.name_
 With the `uniffi` feature `fava.profile(_:)` returns the key's profile as a live object whose
 snapshot is a `Profile` or `nil` until a kind 0 is known; `Profile` has the readers `nameToShow()`,
 `name()`, `displayName()`, `about()`, `picture()`, `banner()`, `website()`, `nip05()` and
-`lud16()`. An app draws `profile?.nameToShow() ?? <its placeholder>`. Use `Profile().setName("Pablo").setPicture("https://example.com/me.png").draft()` to get a new profile draft for `fava.publish(.builder(draft)).start()`. The profile read is exposed through `swift/FavaProfile.swift`. `swift/` also makes the live object an `Observed` source, which `@Live` holds per
+`lud16()`. An app draws `profile?.nameToShow() ?? <its placeholder>`. Use
+`Profile().setName("Pablo").setPicture("https://example.com/me.png").draft()` to get a new profile
+draft for `fava.publish(.builder(draft)).start()`. The profile read is exposed through
+`swift/FavaProfile.swift`. `swift/` also makes the live object an `Observed` source, which `@Live` holds per
 view. See [Swift bindings](../../docs/specs/swift-bindings.md).
