@@ -315,11 +315,15 @@ edited draft before passing it to the ordinary publisher. Public edits preserve 
 content.
 
 A `List` is an event draft and takes the ordinary draft setters. Its edits use the supplied
-list; choose the newest known version when preparing a publication.
+list. For a live display use `saved_simple_group_list(&fava, author)`. Before editing, call
+`saved_simple_group_list_for_edit(&fava, author)` and wait for `read.status()` to report
+`SimpleGroupListEditStatus::Ready`. This asks each selected relay again, even when a display
+subscription already received its answer. Only then can an absent `read.live().snapshot()`
+be treated as an empty list. Edits advance the timestamp past the observed event by default.
 
 ## Swift
 
-Browse a selected relay with `Feed(subscriptions: [simpleGroupsOn(fava, relay, 50)])`. Render
+Browse a selected relay with `Feed(subscriptions: [simpleGroupDirectory(fava, relay, 50)])`. Render
 the feed's positions and read each event through `SimpleGroupMetadata.fromEvent(_:)`.
 `metadata.parent()` has a value only for one nonempty parent different from the group's own ID.
 Build room messages with `EventBuilder`, then use `group.publish(fava, draft)` to add
@@ -329,10 +333,9 @@ NIP-29 routing and the group tag.
 saved groups with their optional list names and `relays()` gives favorite relay choices.
 To edit, start `savedSimpleGroupListForEdit(fava, author)` and wait for its `status()` to
 report `.ready`. Then take `live().snapshot()`, or use `SimpleGroupList()` when it is
-absent. `addGroup`, `removeGroup`, `addRelay` and `removeRelay` return edited copies.
+absent. `addRelay` and `removeRelay` return edited copies.
 The draft sets a timestamp newer than its observed list and preserves unrelated rows and
 encrypted content. Publish it through the ordinary account publisher.
 
-Group management uses `putUser`, `removeUser`, `editMetadata`, `deleteEvent`,
-`createGroup`, `deleteGroup`, `createInvite`, `updatePinList`, `joinRequest` and
+Group management uses `putUser`, `removeUser`, `createGroup`, `createInvite`, `joinRequest` and
 `leaveRequest`, with the same group publication handle as chat.

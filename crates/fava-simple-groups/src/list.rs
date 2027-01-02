@@ -1,14 +1,20 @@
 use fava_event_builder::{EventBuilder, EventBuilderExt};
-use fava_primitives::{Decrypted, Event, RelayUrl, Tag};
+use fava_primitives::{Decrypted, Event, RelayUrl, Tag, Timestamp};
 
 use crate::{KIND_SIMPLE_GROUP_LIST, SimpleGroup};
 
 /// A kind-10009 saved-simple-groups list with public and encrypted rows.
 #[derive(Clone, Debug)]
+#[cfg_attr(
+    feature = "uniffi",
+    derive(::uniffi::Object),
+    uniffi(name = "SimpleGroupList")
+)]
 pub struct List(fava_nip51::List);
 
 /// A saved group and the optional display name on its list row.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Record))]
 pub struct SavedSimpleGroup {
     pub group: SimpleGroup,
     pub name: Option<String>,
@@ -24,6 +30,18 @@ impl List {
     /// Starts an empty saved-simple-groups list.
     pub fn new() -> Self {
         Self(fava_nip51::List::new().kind(KIND_SIMPLE_GROUP_LIST))
+    }
+
+    // Leave the normal publication timestamp unset unless the observed list is
+    // already at or ahead of the current second. An explicit setter still wins.
+    fn after(self, base: Timestamp) -> Self {
+        if base < Timestamp::now() {
+            return self;
+        }
+        match base.as_secs().checked_add(1) {
+            Some(next) => self.created_at(Timestamp::from_secs(next)),
+            None => self.refuse("saved group list timestamp is exhausted"),
+        }
     }
 
     /// Adds one public group row per selected relay.
@@ -161,7 +179,7 @@ impl EventBuilderExt for List {
 
 impl From<&Event> for List {
     fn from(event: &Event) -> Self {
-        Self(fava_nip51::List::from(event).kind(KIND_SIMPLE_GROUP_LIST))
+        Self(fava_nip51::List::from(event).kind(KIND_SIMPLE_GROUP_LIST)).after(event.created_at)
     }
 }
 
@@ -174,6 +192,7 @@ impl From<Event> for List {
 impl From<&Decrypted> for List {
     fn from(event: &Decrypted) -> Self {
         Self(fava_nip51::List::from(event).kind(KIND_SIMPLE_GROUP_LIST))
+            .after(event.event.created_at)
     }
 }
 

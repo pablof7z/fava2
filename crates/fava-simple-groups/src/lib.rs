@@ -9,6 +9,7 @@ use fava_primitives::{
 
 mod composition;
 mod list;
+mod list_read;
 mod metadata;
 mod reads;
 
@@ -20,6 +21,10 @@ mod uniffi;
 
 pub use composition::{SimpleGroupQueries, simple_groups_admined_by, simple_groups_membered_by};
 pub use list::{List, SavedSimpleGroup};
+pub use list_read::{
+    SimpleGroupListEditRead, SimpleGroupListEditStatus, saved_simple_group_list,
+    saved_simple_group_list_for_edit,
+};
 pub use metadata::{SimpleGroupMetadata, SimpleGroupMetadataEdit};
 pub use reads::{
     SimpleGroupAdmin, SimpleGroupAdmins, SimpleGroupMembers, simple_group_directory,
@@ -293,7 +298,6 @@ fn publish_groups<'a>(
 
 /// A pin identifying a regular event or an addressable event.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
 pub enum SimpleGroupPin {
     Event(EventId),
     Coordinate(Coordinate),

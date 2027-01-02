@@ -90,7 +90,6 @@ impl SimpleGroupMetadata {
 
 /// A kind-9002 metadata edit; setters replace only their own rows.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct SimpleGroupMetadataEdit(EventBuilder);
 
 impl SimpleGroupMetadataEdit {
