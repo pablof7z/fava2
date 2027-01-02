@@ -6,6 +6,12 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
 ## Product
 
+- On 2027-01-02, the user asked to complete the 29er Next migration and verify it on both devices:
+
+  > Fix the missing APIs in fava2 itself, then finish the 29er Next port. Remove NMP entirely so the two libraries don’t need to coexist, and verify the app on iPhone and Mac. Use poteto mode and goal
+
+  Codex session `01a2d6e2-6e67-7f12-a7ef-d962941d5351`.
+
 - On 2026-10-25, about the external `nostr` crate (pinned `=0.45.3`), the user decided that fava2
   owns Nostr's values itself and does not depend on that crate:
 
