@@ -425,3 +425,21 @@ fn text_references_ignore_secrets_and_malformed_words() {
     );
     assert!(nip27_references(&content).is_empty());
 }
+
+#[test]
+fn a_reference_survives_adjacent_non_ascii_text_without_spaces() {
+    use super::{Nip27Target, nip27_references};
+
+    let key = PublicKey::from_byte_array([3; 32]);
+    let token = format!("nostr:{}", encode(&Nip19::Npub(key)).unwrap());
+    let source = format!("你好{token}καλημέρα");
+    let references = nip27_references(&source);
+    assert_eq!(references.len(), 1);
+    let reference = &references[0];
+    assert_eq!(reference.original, token);
+    assert_eq!(reference.target, Nip27Target::Pubkey(key));
+    assert_eq!(
+        &source[reference.start as usize..reference.end as usize],
+        token
+    );
+}

@@ -42,7 +42,7 @@ pub fn nip27_references(content: &str) -> Vec<Nip27Reference> {
     let mut references = Vec::new();
     let mut start = 0;
     for (end, character) in content.char_indices().chain([(content.len(), ' ')]) {
-        if character.is_alphanumeric() || character == '_' {
+        if reference_word(character) {
             continue;
         }
         if let Some(target) = reference_target(&content[start..end]) {
@@ -59,6 +59,10 @@ pub fn nip27_references(content: &str) -> Vec<Nip27Reference> {
     references
 }
 
+fn reference_word(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '_'
+}
+
 fn uri_start(content: &str, body_start: usize) -> usize {
     const SCHEME: &str = "nostr:";
     if let Some(start) = body_start.checked_sub(SCHEME.len())
@@ -68,7 +72,7 @@ fn uri_start(content: &str, body_start: usize) -> usize {
         && !content[..start]
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            .is_some_and(reference_word)
     {
         return start;
     }
