@@ -537,9 +537,9 @@ disconnected/reconnecting state with zero polling. The user agreed ("4. include"
   ruling ("it should be fava.sign(raw_event) and use the raw_event.pubkey to get the fava signer",
   [EXPLICIT_REQUIREMENTS](../EXPLICIT_REQUIREMENTS.md)), so it returns in step 6, with
   compose and keys, as a live value (pending, then signed or failed) and not as an async call,
-  read like a publication's state (A4). Its shape is designed then, in Rust first (A13): `Fava::sign`
-  is a future today. The showcase's wish to render an event signed without publishing it
-  (2026-05-28) is that value. UniFFI's own
+  read like a publication's state (A4). `Fava::start_signing` returns a handle with a live
+  pending, signed, or failed status. Dropping it abandons an outstanding signer request.
+  The Swift projection follows the same handle and status. UniFFI's own
   `async_runtime = "tokio"` is not used: it polls on a second runtime of its own. Swift sees no
   runtime. The attribute is a proc macro, so it lives in `fava-uniffi-macros`, which `fava-uniffi`
   re-exports (A11).
@@ -1063,7 +1063,8 @@ Rust surface (A2):
 | `Fava::builder(store, cache, pool).routers(routers).build()?` | `try FavaBuilder(store, cache, pool).routers(routers).build()`, from `jsonPublicationStore(directory:)`, `try sqliteEventStore(path:)`, `FavaRelayPoolsBuilder(transport: webSocketTransport())`, `[OutboxRouterBuilder(indexers:).build(), fallbackRouter(relays:)]` (A17, A21, A33) |
 | `fava.log_in(session)`, `fava.log_out()` | `fava.logIn(.signer(signer: local.signer()))` or `.readOnly(key:)`, `fava.logOut()` (A9) |
 | `fava.current_pubkey() -> Live<Option<PublicKey>>` | `fava.currentPubkey()`, a live object |
-| `fava.sign(draft) -> Future<Result<Event, SignError>>` | `try await fava.sign(draft)`, signing with the current session without publishing |
+| `fava.start_signing(draft) -> Signing` | `fava.startSigning(draft)`, holding the handle while observing `status()` |
+| `fava.active_session() -> Option<Session>` | `fava.activeSession()`, a snapshot for a multi-step operation |
 | `LocalSigner::try_from` with decoded key bytes | `LocalSigner.fromPrivateKeyBytes(bytes:)` for stored bytes, or `LocalSigner.fromSecretKey(text:)` for nsec or hex input |
 | `Filter::new().kinds([1]).authors(fava.current_pubkey())` | `Filter().kinds([1]).authors(.live(fava.currentPubkey()))` |
 | `fava.subscribe(filter).on_change(f).start()` | none: the events reach Swift through a `Feed` (A18) |

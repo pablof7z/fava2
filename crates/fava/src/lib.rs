@@ -12,6 +12,7 @@ mod live_query_tests;
 mod meet;
 #[cfg(test)]
 mod query_composition_tests;
+mod signing;
 #[cfg(test)]
 mod sorted_query_tests;
 #[cfg(feature = "uniffi")]
@@ -57,6 +58,7 @@ use live_query::{Config, NestedQueries};
 pub use live_query::{
     LiveQuery, SortedQuery, StartedSubscriptionSet, SubscriptionSet, ValueSubscription,
 };
+pub use signing::{Signing, SigningStatus};
 pub use values::Values;
 
 struct Inner {
@@ -452,6 +454,11 @@ impl Fava {
             .expect("Fava session lock poisoned");
         self.set_session(None);
     }
+    /// Snapshots the active account for an operation that needs a stable acting session.
+    pub fn active_session(&self) -> Option<Session> {
+        (*self.inner.session.snapshot()).clone()
+    }
+
     /// The logged-in key, live. It wakes only when a log-in or log-out changes the key.
     pub fn current_pubkey(&self) -> Live<Option<PublicKey>> {
         self.inner.current_pubkey.live()
@@ -864,10 +871,7 @@ impl SubscribeBuilder {
 
     /// Receives the events the observation selects: the initial ones before [`start`](Self::start)
     /// returns, later added or updated events and removed ids afterwards, serialized.
-    pub fn on_change(
-        self,
-        callback: impl Fn(ObservationChange) + Send + Sync + 'static,
-    ) -> Self {
+    pub fn on_change(self, callback: impl Fn(ObservationChange) + Send + Sync + 'static) -> Self {
         self.on_change_admitted(move |change| {
             callback(change);
             ObservationAdmission::Accepted
@@ -881,12 +885,14 @@ impl SubscribeBuilder {
         callback: impl Fn(ObservationChange) -> ObservationAdmission + Send + Sync + 'static,
     ) -> Self {
         self.on_change = Some(match self.on_change.take() {
-            Some(earlier) => Arc::new(move |change: ObservationChange| {
-                match earlier(change.clone()) {
-                    ObservationAdmission::Accepted => callback(change),
-                    other => other,
-                }
-            }),
+            Some(earlier) => {
+                Arc::new(
+                    move |change: ObservationChange| match earlier(change.clone()) {
+                        ObservationAdmission::Accepted => callback(change),
+                        other => other,
+                    },
+                )
+            }
             None => Arc::new(callback),
         });
         self

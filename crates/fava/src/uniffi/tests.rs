@@ -35,17 +35,34 @@ fn a_projected_session_snapshot_keeps_its_account_after_a_switch() {
 }
 
 #[tokio::test]
-async fn the_projected_signing_operation_uses_the_logged_in_session_without_publishing() {
+async fn the_projected_signing_operation_uses_the_captured_session_without_publishing() {
     let fava = quiet_fava();
     let alice = TestAccount::new("alice");
     let draft = Arc::new(EventBuilder::new().kind(1).set_content("local copy"));
-    assert_eq!(
-        fava.uniffi_sign(&draft).await.unwrap_err().as_ref(),
-        &SignError::NoSigner
-    );
-
+    let signed_out = fava.uniffi_start_signing(&draft);
     fava.uniffi_log_in(&Arc::new(Session::from(alice.signer())));
-    let event = fava.uniffi_sign(&draft).await.unwrap();
+    let signed_in = fava.uniffi_start_signing(&draft);
+    fava.uniffi_log_out();
+
+    async fn result(signing: &Signing) -> SigningStatus {
+        let mut status = signing.status();
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                let current = (*status.snapshot()).clone();
+                if !matches!(current, SigningStatus::Pending) {
+                    return current;
+                }
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap()
+    }
+    assert!(matches!(result(&signed_out).await,
+        SigningStatus::Failed { error } if *error == crate::SignError::NoSigner));
+    let SigningStatus::Signed { event } = result(&signed_in).await else {
+        panic!("expected a signed draft");
+    };
     assert_eq!(event.pubkey, alice.public_key());
     assert_eq!(event.content, "local copy");
     assert!(fava.uniffi_publications().is_empty());

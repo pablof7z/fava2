@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use fava_event_builder::{EventBuilder, Publishable};
 use fava_event_store::{AnyEventCache, EventCache};
-use fava_primitives::{Coordinate, Event, EventId, PublicKey, RelayUrl, Timestamp};
+use fava_primitives::{Coordinate, EventId, PublicKey, RelayUrl, Timestamp};
 use fava_publications::{
     AnyPublicationStore, PublicationId, PublicationState, PublicationStore, PublishError,
     StoreFailure,
@@ -23,13 +23,12 @@ use fava_publications::{
 use fava_relay::Relay;
 use fava_relay_pools::FavaRelayPoolsBuilder;
 use fava_scope::Session;
-use fava_signer::SignError;
 pub use fava_subscriptions::uniffi::{LiveBackfill, LiveRelayRequests};
 
 use crate::filter::FieldValue;
 use crate::{
     AcceptUserRelays, Decline, Fava, FavaBuilder, Filter, LiveQuery, PreparedAuthPolicy,
-    PreparedRouter, PublishBuilder, SubscribeBuilder, Values,
+    PreparedRouter, PublishBuilder, Signing, SigningStatus, SubscribeBuilder, Values,
 };
 
 fava_uniffi::live!(
@@ -51,6 +50,19 @@ fava_uniffi::live!(
     /// A publication's state, live.
     LivePublication, PublicationState
 );
+
+fava_uniffi::live!(
+    /// Signing progress, live.
+    LiveSigningStatus, clone SigningStatus
+);
+
+#[fava_uniffi::export]
+impl Signing {
+    #[uniffi::method(name = "status")]
+    fn uniffi_status(&self) -> Arc<LiveSigningStatus> {
+        LiveSigningStatus::new(self.status())
+    }
+}
 
 /// A set of public keys that changes when the keys it is read from change: what `fava-follows`'
 /// `follows` gives. It is the `LiveQuery<PublicKey>` of Rust, which is generic and so cannot be
@@ -178,7 +190,7 @@ impl Fava {
     /// Snapshots the active account so a multi-step operation can keep one author.
     #[uniffi::method(name = "activeSession")]
     fn uniffi_active_session(&self) -> Option<Arc<Session>> {
-        (*self.inner.session.snapshot()).clone().map(Arc::new)
+        self.active_session().map(Arc::new)
     }
 
     /// The logged-in key, live.
@@ -225,13 +237,10 @@ impl Fava {
         Arc::new(self.publish(event))
     }
 
-    /// Signs a draft with the logged-in session without publishing it.
-    #[uniffi::method(name = "sign")]
-    async fn uniffi_sign(&self, draft: &Arc<EventBuilder>) -> Result<Arc<Event>, Arc<SignError>> {
-        self.sign(EventBuilder::clone(draft))
-            .await
-            .map(Arc::new)
-            .map_err(Arc::new)
+    /// Starts signing a draft with the logged-in session without publishing it.
+    #[uniffi::method(name = "startSigning")]
+    fn uniffi_start_signing(&self, draft: &Arc<EventBuilder>) -> Arc<Signing> {
+        Arc::new(self.start_signing(EventBuilder::clone(draft)))
     }
 
     /// The current state of a publication, by its id.
