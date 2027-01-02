@@ -6,9 +6,9 @@
 
 use std::sync::Arc;
 
-use fava_primitives::RelayUrl;
+use fava_primitives::{PublicKey, RelayUrl};
 
-use crate::{Connection, Relay, ReqProgress, Transport, TransportError};
+use crate::{Connection, Relay, RelayDocument, ReqProgress, Transport, TransportError};
 
 /// A transport Swift can hold: a Rust transport that its crate hands out as an
 /// `Arc<dyn AnyTransport>`.
@@ -33,6 +33,37 @@ fava_uniffi::live!(
     /// One relay REQ's current wire progress, live.
     pub LiveReqProgress, clone ReqProgress
 );
+
+/// The current result of fetching a relay's NIP-11 document.
+#[derive(Clone, uniffi::Enum)]
+pub enum RelayDocumentState {
+    Loading,
+    Available { document: Arc<RelayDocument> },
+    Failed { message: String },
+}
+
+fava_uniffi::live!(
+    /// A relay's NIP-11 document state, live.
+    pub LiveRelayDocument, clone RelayDocumentState
+);
+
+#[fava_uniffi::export]
+impl RelayDocument {
+    #[uniffi::method(name = "name")]
+    fn uniffi_name(&self) -> Option<String> {
+        self.name().map(str::to_owned)
+    }
+
+    #[uniffi::method(name = "icon")]
+    fn uniffi_icon(&self) -> Option<String> {
+        self.icon().map(str::to_owned)
+    }
+
+    #[uniffi::method(name = "selfKey")]
+    fn uniffi_self_key(&self) -> Option<PublicKey> {
+        self.self_key
+    }
+}
 
 #[fava_uniffi::export]
 impl TransportError {
@@ -60,6 +91,20 @@ impl Relay {
     #[uniffi::method(name = "connectError")]
     fn uniffi_connect_error(&self) -> Arc<LiveConnectError> {
         LiveConnectError::new(self.connect_error())
+    }
+
+    /// Fetches the NIP-11 document on first use and follows subsequent updates.
+    #[uniffi::method(name = "nip11")]
+    fn uniffi_nip11(&self) -> Arc<LiveRelayDocument> {
+        LiveRelayDocument::new(self.nip11().map(|state| match state {
+            None => RelayDocumentState::Loading,
+            Some(Ok(document)) => RelayDocumentState::Available {
+                document: Arc::new(document.clone()),
+            },
+            Some(Err(message)) => RelayDocumentState::Failed {
+                message: message.clone(),
+            },
+        }))
     }
 }
 
@@ -153,6 +198,63 @@ mod tests {
             _: RelayUrl,
         ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
             Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct DocumentTransport(Option<serde_json::Value>);
+
+    impl Transport for DocumentTransport {
+        fn connect(&self, _: RelayUrl) -> BoxFuture<Result<TransportSession, TransportError>> {
+            panic!("reading NIP-11 does not open a websocket")
+        }
+
+        fn document(
+            &self,
+            _: RelayUrl,
+        ) -> BoxFuture<Result<Option<serde_json::Value>, TransportError>> {
+            let document = self.0.clone();
+            Box::pin(async move { Ok(document) })
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_projects_fetched_and_missing_nip11_documents() {
+        for document in [
+            Some(serde_json::json!({"name": "  Group relay  ", "icon": "https://example.test/a"})),
+            None,
+        ] {
+            let expected_available = document.is_some();
+            let relay = Relay::builder(
+                RelayUrl::parse("wss://relay.example").unwrap(),
+                Arc::new(DocumentTransport(document)),
+                fava_event_model::EventInput {
+                    record: Arc::new(|_, _| {}),
+                    settled: Arc::new(|task| task()),
+                },
+            )
+            .build();
+            let live = relay.uniffi_nip11();
+            let wakes = Wakes::new();
+            let _listening = live.listen(wakes.clone());
+            let state = loop {
+                match live.snapshot() {
+                    RelayDocumentState::Loading => wakes.next().await,
+                    state => break state,
+                }
+            };
+            match state {
+                RelayDocumentState::Available { document } if expected_available => {
+                    assert_eq!(document.uniffi_name().as_deref(), Some("Group relay"));
+                    assert_eq!(
+                        document.uniffi_icon().as_deref(),
+                        Some("https://example.test/a")
+                    );
+                }
+                RelayDocumentState::Failed { message } if !expected_available => {
+                    assert_eq!(message, "relay serves no NIP-11 document");
+                }
+                _ => panic!("unexpected relay document result"),
+            }
         }
     }
 

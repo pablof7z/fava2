@@ -158,6 +158,11 @@ in flight, `Ok(RelayDocument { fields, self_key })` with the document's JSON `fi
 `Err(message)` — either "relay serves no NIP-11 document" for a transport that answers with `None`,
 or the transport's error text.
 
+Swift gets that same live read via `fava.relay(url).nip11()`. The state is `.loading`,
+`.available(document:)`, or `.failed(message:)`. The document exposes its advertised
+name, icon, and relay self key. The app can show the relay URL while awaiting a document or
+if the fetch fails. Reading a document causes no WebSocket connection.
+
 ## Scope
 
 - **NIP-42 AUTH and observing `NOTICE`.** Single-socket NIP-42 `AUTH` is built on `Relay`:

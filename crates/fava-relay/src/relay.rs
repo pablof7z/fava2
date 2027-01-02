@@ -48,12 +48,33 @@ pub enum SendOutcome {
 ///
 /// See [`Relay::nip11`]'s example, which reads one a relay serves.
 #[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct RelayDocument {
     /// The document exactly as the relay served it.
     pub fields: JsonValue,
     /// The relay's own `self` field, parsed as a `PublicKey` when present
     /// and valid.
     pub self_key: Option<PublicKey>,
+}
+
+impl RelayDocument {
+    /// The relay's advertised name, if it supplied a nonempty string.
+    pub fn name(&self) -> Option<&str> {
+        self.text("name")
+    }
+
+    /// The relay's advertised icon URL string, if it supplied one.
+    pub fn icon(&self) -> Option<&str> {
+        self.text("icon")
+    }
+
+    fn text(&self, field: &str) -> Option<&str> {
+        self.fields
+            .get(field)
+            .and_then(JsonValue::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    }
 }
 
 type DocumentState = Option<Result<RelayDocument, String>>;
