@@ -268,6 +268,17 @@ Encoding can fail: an addressable event whose `d` value is over 255 bytes cannot
 in `builder.set_content(content!(…)?)` returns from the caller's function and takes the draft with
 it; bind the result first, `let content = content!(…)?;`, to keep the draft.
 
+When a composer builds content at runtime, `Content::from_parts` accepts literal text and typed
+public-key mentions in order. A mention writes a `nostr:npub…` reference and adds its `p` tag
+through the same content setter. In Swift:
+
+```swift
+let draft = try EventBuilder().kind(9).setContentParts([.text("Hello "), .mention(alice)])
+```
+
+Swift clients that receive tag rows at an external boundary can call `try draft.addTags(rows)`. It
+keeps nonempty rows in order and fails on an empty row without changing the draft.
+
 ## Encrypt the content
 
 Set plaintext as an `Encrypted` value and call `encrypt` with an encryptor before finalizing:

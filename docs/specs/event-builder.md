@@ -192,6 +192,10 @@ simplified to one non-redundant `ThreadTarget` enum returned by `thread_root` an
 (A28); defensive NIP-22 root extraction is tightened in A14; `repost` and `reply_filter` are A27
 and A29.
 
+> Fix the missing APIs in fava2 itself, then finish the 29er Next port. Remove NMP entirely so the two libraries don’t need to coexist, and verify the app on iPhone and Mac. Use poteto mode and goal
+
+2027-01-02, Codex session `01a2d6e2-6e67-7f12-a7ef-d962941d5351`. 29er Next needs to compose selected mentions from Swift and accept external tag rows.
+
 ## Assumptions
 
 - A1. **Dependency.** `fava-event-builder` depends on `fava-primitives`, which does not depend on
@@ -552,6 +556,12 @@ and A29.
   with no extra filter types (Rust's orphan rule E0117 prohibits `From<FilterSnapshot> for
   Vec<Filter>`). Callers pass `Filter::from(reply_filter(&target))` to `fava.subscribe(...)` or
   `fava.query(...)` and can chain `.limit(...)`/`.since(...)` on the returned live `Filter`.
+
+- A30. **Runtime mention fragments (2027-01-02).** `Content::from_parts` composes ordered
+  literal text and typed public-key mentions. Each mention writes a `nostr:npub…` URI and
+  contributes `p` through the same setter and deduplication used by `content!`. Swift exposes
+  the combined operation as `setContentParts`. The Swift `addTags` boundary parses external
+  tag rows through `fava-primitives` and appends the batch only if all rows are nonempty.
 
 ## Design
 

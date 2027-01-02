@@ -718,3 +718,41 @@ fn reply_filter_matches_replies_across_nip10_and_nip22_targets() {
     assert!(matches_filter(&file_comment, &file_filter));
     assert!(matches_filter(&file_nested, &file_filter));
 }
+
+#[test]
+fn runtime_mentions_write_public_references_and_keep_existing_recipient_tags() {
+    use crate::{Content, ContentPart};
+    use fava_nip19::{Nip27Target, nip27_references};
+
+    let alice = other();
+    let bob = PublicKey::from_byte_array([3; 32]);
+    let content = Content::from_parts([
+        ContentPart::Mention(alice),
+        ContentPart::Text(" hello ".into()),
+        ContentPart::Mention(bob),
+        ContentPart::Text(" and again ".into()),
+        ContentPart::Mention(alice),
+    ])
+    .unwrap();
+    let alice_tag = Tag::custom("p", [alice.to_hex(), "wss://relay.example".to_owned()]);
+    let event = EventBuilder::new()
+        .kind(9)
+        .tag(alice_tag.clone())
+        .set_content(content)
+        .finalize(author())
+        .unwrap();
+    assert!(event.content.starts_with("nostr:npub1"));
+    assert!(event.content.contains(" hello nostr:npub1"));
+    assert!(event.content.contains(" and again nostr:npub1"));
+    assert_eq!(
+        nip27_references(&event.content)
+            .into_iter()
+            .map(|reference| reference.target)
+            .collect::<Vec<_>>(),
+        [alice, bob, alice].map(Nip27Target::Pubkey),
+    );
+    assert_eq!(
+        event.tags.iter().cloned().collect::<Vec<_>>(),
+        [alice_tag, Tag::public_key(bob)],
+    );
+}

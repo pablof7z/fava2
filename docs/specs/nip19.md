@@ -38,6 +38,10 @@ The answer to an agent who showed that encoding an event meant copying its field
 mirroring `Nip19::encode_event`. The user had first floated "maybe encode_event and encode_pubkey ?
 or $event.encode() and $bob.encode() ?" and declined the method form.
 
+> Fix the missing APIs in fava2 itself, then finish the 29er Next port. Remove NMP entirely so the two libraries don’t need to coexist, and verify the app on iPhone and Mac. Use poteto mode and goal
+
+2027-01-02, Codex session `01a2d6e2-6e67-7f12-a7ef-d962941d5351`. 29er Next needs typed references in message content.
+
 ## Assumptions
 
 - A1. **Owner.** `fava-nip19` owns every NIP-19 codec. It depends only on `fava-primitives` for
@@ -82,6 +86,11 @@ or $event.encode() and $bob.encode() ?" and declined the method form.
   never writes an `Nprofile` with no hints. It fails only on a relay hint over 255 bytes (A4). The
   result is text, as in A7.
 
+- A9. **Content references (2027-01-02).** Read NIP-27 `nostr:` references and standalone
+  public NIP-19 pointers with the existing decoder. Preserve source order, repetitions, original
+  spelling, typed hints and half-open UTF-8 byte spans. Ignore malformed words, private keys
+  and deprecated relay pointers. Keep Markdown interpretation and display in the consumer.
+
 ## Design
 
 `decode` returns one `Nip19` enum. `Npub(PublicKey)`, `Nsec([u8; 32])` and `Note(EventId)`
@@ -93,3 +102,6 @@ relay hints. `Nrelay(String)` represents a relay address.
 order, then author and kind where present. `decode` accepts either Bech32 letter case. All
 references return structured values and hints; fetching and routing remain with their existing
 owners.
+
+`nip27_references(&str)` finds the public key and event references in text and supplies their
+source locations to Rust and Swift callers (A9).

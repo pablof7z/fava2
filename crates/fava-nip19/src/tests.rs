@@ -382,3 +382,46 @@ fn a_public_key_with_hints_encodes_as_nprofile_in_order() {
 fn encode_pubkey_fails_on_a_relay_hint_over_255_bytes() {
     assert!(Nip19::encode_pubkey(&public_key(), ["a".repeat(256)]).is_err());
 }
+
+#[test]
+fn text_references_keep_utf8_ranges_hints_and_duplicates() {
+    use super::{Nip27Target, nip27_references};
+
+    let key = PublicKey::from_byte_array([3; 32]);
+    let token = encode(&Nip19::Nprofile {
+        public_key: key,
+        relays: vec!["wss://relay.example/path".into()],
+    })
+    .unwrap();
+    let content = format!("🧑🏽‍💻 é [NOSTR:{token}]: {token}.");
+    let references = nip27_references(&content);
+    assert_eq!(references.len(), 2);
+    for reference in &references {
+        assert_eq!(
+            &content[reference.start as usize..reference.end as usize],
+            reference.original,
+        );
+        assert_eq!(
+            reference.target,
+            Nip27Target::Profile {
+                public_key: key,
+                relays: vec!["wss://relay.example/path".into()],
+            },
+        );
+    }
+    assert_eq!(references[0].original, format!("NOSTR:{token}"));
+    assert_eq!(references[1].original, token);
+}
+
+#[test]
+fn text_references_ignore_secrets_and_malformed_words() {
+    use super::nip27_references;
+
+    let secret = encode(&Nip19::Nsec([0; 32])).unwrap();
+    let relay = encode(&Nip19::Nrelay("wss://relay.example".into())).unwrap();
+    let token = encode(&Nip19::Npub(PublicKey::from_byte_array([3; 32]))).unwrap();
+    let content = format!(
+        "nostr:{secret} nostr:{relay} nostr:npub1garbage nostr:{token}_suffix prefix{token}"
+    );
+    assert!(nip27_references(&content).is_empty());
+}

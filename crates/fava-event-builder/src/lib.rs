@@ -65,6 +65,16 @@ pub struct Content {
     pending: Option<Encrypted>,
 }
 
+/// One fragment of a draft composed at runtime.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
+pub enum ContentPart {
+    /// Literal text, including any desired spacing.
+    Text(String),
+    /// A public-key reference and its recipient tag.
+    Mention(PublicKey),
+}
+
 impl<T: Into<String>> From<T> for Content {
     fn from(text: T) -> Self {
         Self {
@@ -160,6 +170,24 @@ impl<E: Encryptor + ?Sized + Send> Encryptor for std::sync::Arc<E> {
 }
 
 impl Content {
+    /// Composes literal text and public-key mentions in order. A mention writes a `nostr:npub…`
+    /// URI and contributes its `p` tag when the content is set on a draft.
+    pub fn from_parts(
+        parts: impl IntoIterator<Item = ContentPart>,
+    ) -> Result<Self, fava_nip19::Error> {
+        let mut content = Self::from("");
+        for part in parts {
+            match part {
+                ContentPart::Text(text) => content.text.push_str(&text),
+                ContentPart::Mention(key) => {
+                    let uri = content.reference(Nip19::Npub(key), [Tag::public_key(key)])?;
+                    content.text.push_str(&uri);
+                }
+            }
+        }
+        Ok(content)
+    }
+
     /// Writes one mention for [`content!`] and keeps the tags it needs.
     #[doc(hidden)]
     pub fn __mention(&mut self, mention: Mention<'_>) -> Result<String, fava_nip19::Error> {
@@ -201,6 +229,14 @@ impl Content {
                 ),
             },
         };
+        self.reference(value, tags)
+    }
+
+    fn reference(
+        &mut self,
+        value: Nip19,
+        tags: impl IntoIterator<Item = Tag>,
+    ) -> Result<String, fava_nip19::Error> {
         let uri = format!("nostr:{}", fava_nip19::encode(&value)?);
         self.tags.extend(tags);
         Ok(uri)

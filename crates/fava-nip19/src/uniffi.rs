@@ -5,7 +5,7 @@ use std::sync::Arc;
 use fava_primitives::{Event, PublicKey};
 use fava_uniffi::PrivateKeyBytes;
 
-use crate::{Nip19, decode, encode};
+use crate::{Nip19, Nip27Reference, decode, encode, nip27_references};
 
 // The name the type has in Swift, where `Error` is the standard protocol.
 type Nip19Error = crate::Error;
@@ -42,4 +42,10 @@ fn uniffi_encode_pubkey(
     relays: Vec<String>,
 ) -> Result<String, Arc<Nip19Error>> {
     Nip19::encode_pubkey(&public_key, relays).map_err(Arc::new)
+}
+
+/// Finds typed public Nostr references and their UTF-8 spans in the original text.
+#[fava_uniffi::export(name = "nip27References")]
+fn uniffi_nip27_references(content: String) -> Vec<Nip27Reference> {
+    nip27_references(&content)
 }

@@ -30,6 +30,13 @@ match decode(&input)? {
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
+## Locate references in a message
+
+`nip27_references(&str)` returns the original spelling, half-open UTF-8 byte range, and typed
+public key or event pointer for each reference in source order. The same API in Swift is
+`nip27References(content:)`. It recognizes NIP-27 `nostr:` references and standalone public NIP-19
+pointers. Malformed tokens remain ordinary text. The caller decides how Markdown and links display.
+
 ## Produce shareable text
 
 ```rust

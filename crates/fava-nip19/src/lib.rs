@@ -5,6 +5,9 @@ use std::fmt;
 use bech32::{Bech32, Checksum, Hrp, primitives::decode::CheckedHrpstring};
 use fava_primitives::{Event, EventId, PublicKey, is_addressable};
 
+mod references;
+pub use references::{Nip27Reference, Nip27Target, nip27_references};
+
 #[cfg(feature = "uniffi")]
 mod uniffi;
 

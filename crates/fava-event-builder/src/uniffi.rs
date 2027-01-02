@@ -5,9 +5,9 @@
 
 use std::sync::Arc;
 
-use fava_primitives::{Event, PublicKey, Timestamp};
+use fava_primitives::{Event, ParseError, PublicKey, Tag, Timestamp};
 
-use crate::EventBuilder;
+use crate::{Content, ContentPart, EventBuilder};
 
 // `Publishable::Builder` holds the builder by value.
 fava_uniffi::by_value!(EventBuilder);
@@ -53,6 +53,27 @@ impl EventBuilder {
     #[uniffi::constructor(name = "repost")]
     fn uniffi_repost(target: &Arc<Event>) -> Arc<Self> {
         Arc::new(Self::repost(target))
+    }
+
+    /// Sets ordered text and mention fragments, writing both the URI and its recipient tag.
+    #[uniffi::method(name = "setContentParts")]
+    fn uniffi_set_content_parts(
+        &self,
+        parts: Vec<ContentPart>,
+    ) -> Result<Arc<Self>, Arc<fava_nip19::Error>> {
+        let content = Content::from_parts(parts).map_err(Arc::new)?;
+        Ok(Arc::new(self.clone().set_content(content)))
+    }
+
+    /// Appends external tag rows verbatim. An empty row is rejected before changing the draft.
+    #[uniffi::method(name = "addTags")]
+    fn uniffi_add_tags(&self, rows: Vec<Vec<String>>) -> Result<Arc<Self>, Arc<ParseError>> {
+        let tags = rows
+            .into_iter()
+            .map(Tag::parse)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(Arc::new)?;
+        Ok(Arc::new(self.clone().add_tags(tags)))
     }
 
     #[uniffi::method(name = "tagEvent")]
