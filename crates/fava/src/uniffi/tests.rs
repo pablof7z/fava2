@@ -17,6 +17,23 @@ async fn next<T>(received: &mut mpsc::UnboundedReceiver<T>) -> T {
 }
 
 #[tokio::test]
+async fn the_projected_signing_operation_uses_the_logged_in_session_without_publishing() {
+    let fava = quiet_fava();
+    let alice = TestAccount::new("alice");
+    let draft = Arc::new(EventBuilder::new().kind(1).set_content("local copy"));
+    assert_eq!(
+        fava.uniffi_sign(&draft).await.unwrap_err().as_ref(),
+        &SignError::NoSigner
+    );
+
+    fava.uniffi_log_in(&Arc::new(Session::from(alice.signer())));
+    let event = fava.uniffi_sign(&draft).await.unwrap();
+    assert_eq!(event.pubkey, alice.public_key());
+    assert_eq!(event.content, "local copy");
+    assert!(fava.uniffi_publications().is_empty());
+}
+
+#[tokio::test]
 async fn a_projected_filter_holding_the_live_key_selects_what_the_key_publishes_after_a_log_in() {
     let fava = Arc::new(quiet_fava());
     let alice = TestAccount::new("alice");
@@ -41,6 +58,7 @@ async fn a_projected_filter_holding_the_live_key_selects_what_the_key_publishes_
     let note = alice.note("pushed", 1).await;
     let id = note.id;
     fava.uniffi_publish(Publishable::Event(Arc::new(note)))
+        .uniffi_only_on_relays(vec![RelayUrl::parse("wss://relay.example").unwrap()])
         .uniffi_start()
         .unwrap();
 
@@ -59,7 +77,9 @@ async fn a_projected_filter_holding_the_live_key_selects_what_the_key_publishes_
 async fn a_builder_step_returns_a_changed_copy_and_leaves_the_builder_as_it_was() {
     let fava = quiet_fava();
     fava.log_in(TestAccount::new("alice").signer());
-    let base = fava.uniffi_publish(Publishable::Builder(EventBuilder::new().kind(1)));
+    let base = fava
+        .uniffi_publish(Publishable::Builder(EventBuilder::new().kind(1)))
+        .uniffi_only_on_relays(vec![RelayUrl::parse("wss://relay.example").unwrap()]);
     let off = base.uniffi_use_relays(false);
 
     // The copy does no relay work, so it has nowhere to deliver; the original is as it was.

@@ -2,12 +2,12 @@
 //!
 //! `fava.profile(key)` gives a key's profile as a live value that is `nil` until a kind 0 is
 //! known; a `Profile` is read field by field. The generated function is `package`-visible
-//! (`fava_uniffi` names the rule) and `swift/FavaProfile.swift` is the one public door. Editing a
-//! profile is not projected.
+//! (`fava_uniffi` names the rule) and `swift/FavaProfile.swift` is the one public read door.
 
 use std::sync::Arc;
 
 use fava::Fava;
+use fava_event_builder::EventBuilder;
 use fava_primitives::PublicKey;
 
 use crate::{FavaProfile, Profile};
@@ -26,6 +26,26 @@ fn uniffi_profile(fava: &Arc<Fava>, key: PublicKey) -> Arc<LiveProfile> {
 
 #[fava_uniffi::export]
 impl Profile {
+    #[uniffi::constructor(name = "new")]
+    fn uniffi_new() -> Arc<Self> {
+        Arc::new(Self::new())
+    }
+
+    #[uniffi::method(name = "setName")]
+    fn uniffi_set_name(&self, name: String) -> Arc<Self> {
+        Arc::new(self.clone().set_name(name))
+    }
+
+    #[uniffi::method(name = "setPicture")]
+    fn uniffi_set_picture(&self, picture: String) -> Arc<Self> {
+        Arc::new(self.clone().set_picture(picture))
+    }
+
+    #[uniffi::method(name = "draft")]
+    fn uniffi_draft(&self) -> Arc<EventBuilder> {
+        Arc::new(self.clone().into())
+    }
+
     /// The name to draw: `display_name`, else `name`, skipping empty text; `nil` when neither
     /// has any, so the app draws its own placeholder.
     #[uniffi::method(name = "nameToShow")]

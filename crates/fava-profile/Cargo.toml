@@ -22,6 +22,7 @@ uniffi = [
     "dep:uniffi",
     "dep:fava-uniffi",
     "fava/uniffi",
+    "fava-event-builder/uniffi",
     "fava-primitives/uniffi",
 ]
 

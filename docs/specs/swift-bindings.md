@@ -1063,6 +1063,8 @@ Rust surface (A2):
 | `Fava::builder(store, cache, pool).routers(routers).build()?` | `try FavaBuilder(store, cache, pool).routers(routers).build()`, from `jsonPublicationStore(directory:)`, `try sqliteEventStore(path:)`, `FavaRelayPoolsBuilder(transport: webSocketTransport())`, `[OutboxRouterBuilder(indexers:).build(), fallbackRouter(relays:)]` (A17, A21, A33) |
 | `fava.log_in(session)`, `fava.log_out()` | `fava.logIn(.signer(signer: local.signer()))` or `.readOnly(key:)`, `fava.logOut()` (A9) |
 | `fava.current_pubkey() -> Live<Option<PublicKey>>` | `fava.currentPubkey()`, a live object |
+| `fava.sign(draft) -> Future<Result<Event, SignError>>` | `try await fava.sign(draft)`, signing with the current session without publishing |
+| `LocalSigner::try_from` with decoded key bytes | `LocalSigner.fromPrivateKeyBytes(bytes:)` for stored bytes, or `LocalSigner.fromSecretKey(text:)` for nsec or hex input |
 | `Filter::new().kinds([1]).authors(fava.current_pubkey())` | `Filter().kinds([1]).authors(.live(fava.currentPubkey()))` |
 | `fava.subscribe(filter).on_change(f).start()` | none: the events reach Swift through a `Feed` (A18) |
 | `Filter::new().kinds([1]).authors(fava.follows(fava.current_pubkey()))` | `Filter().kinds([1]).authors(fava.follows(.live(fava.currentPubkey())))` (A20) |

@@ -3,11 +3,12 @@
 //! The app keeps the key where it likes: `privateKeyBytes()` is what it saves, and
 //! `LocalSigner.fromPrivateKeyBytes(_:)` is what it logs in with at launch.
 
-use std::sync::Arc;
+use std::{str::FromStr, sync::Arc};
 
 use fava_primitives::PublicKey;
 use fava_signer::{AnySigner, Signer};
 use fava_uniffi::PrivateKeyBytes;
+use secp256k1::SecretKey;
 
 use crate::LocalSigner;
 
@@ -38,6 +39,20 @@ impl LocalSigner {
         Self::try_from(bytes).map(Arc::new).map_err(Arc::new)
     }
 
+    /// The local signer for a hex-encoded secret key or NIP-19 nsec.
+    #[uniffi::constructor(name = "fromSecretKey")]
+    fn uniffi_from_secret_key(text: String) -> Result<Arc<Self>, Arc<LocalSignerError>> {
+        let text = text.trim();
+        let signer = if let Ok(key) = SecretKey::from_str(text) {
+            Ok(Self::from_keypair(secp256k1::Keypair::from_secret_key(&key)))
+        } else {
+            fava_nip19::decode(text)
+                .map_err(|_| crate::Error("not a valid nsec or hex secret key"))
+                .and_then(Self::try_from)
+        };
+        signer.map(Arc::new).map_err(Arc::new)
+    }
+
     /// The private key bytes, for an application that shows or stores them.
     #[uniffi::method(name = "privateKeyBytes")]
     fn uniffi_private_key_bytes(&self) -> PrivateKeyBytes {
@@ -61,3 +76,16 @@ impl AnySigner for LocalSigner {}
 
 // `PrivateKeyBytes` is `fava_uniffi`'s custom type.
 ::uniffi::use_remote_type!(fava_uniffi::PrivateKeyBytes);
+
+#[test]
+fn the_same_secret_in_nsec_and_hex_imports_the_same_signer() {
+    let hex = format!("{:064x}", 3);
+    let signer = LocalSigner::uniffi_from_secret_key(hex).unwrap();
+    let nsec = fava_nip19::encode(&Nip19::Nsec(signer.private_key_bytes())).unwrap();
+    let imported = LocalSigner::uniffi_from_secret_key(nsec).unwrap();
+    assert_eq!(imported.public_key(), signer.public_key());
+
+    let npub = fava_nip19::encode(&Nip19::Npub(signer.public_key())).unwrap();
+    assert!(LocalSigner::uniffi_from_secret_key(npub).is_err());
+    assert!(LocalSigner::uniffi_from_secret_key("0".repeat(64)).is_err());
+}

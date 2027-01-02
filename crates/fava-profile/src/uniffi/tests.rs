@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use fava_primitives::RelayUrl;
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_test_support::TestAccount;
 use fava_transport_mock::MockTransport;
@@ -35,14 +36,13 @@ async fn a_key_with_a_known_kind_0_reads_as_a_profile_object_and_another_key_as_
     );
     let (alice, bob) = (TestAccount::new("alice"), TestAccount::new("bob"));
     fava.log_in(alice.signer());
-    fava.publish(
-        Profile::new()
-            .set_name("Alice")
-            .set_display_name("Alice A.")
-            .set_nip05("f7z.io"),
-    )
-    .start()
-    .unwrap();
+    let profile = Profile::uniffi_new()
+        .uniffi_set_name("Alice".into())
+        .uniffi_set_picture("https://example.test/alice.png".into());
+    fava.publish(profile.uniffi_draft().as_ref().clone())
+        .only_on_relays([RelayUrl::parse("wss://relay.example").unwrap()])
+        .start()
+        .unwrap();
 
     let known = uniffi_profile(&fava, alice.public_key());
     let other = uniffi_profile(&fava, bob.public_key());
@@ -58,9 +58,11 @@ async fn a_key_with_a_known_kind_0_reads_as_a_profile_object_and_another_key_as_
     .expect("the known kind 0 shows");
 
     assert_eq!(profile.uniffi_name().as_deref(), Some("Alice"));
-    assert_eq!(profile.uniffi_display_name().as_deref(), Some("Alice A."));
-    assert_eq!(profile.uniffi_name_to_show().as_deref(), Some("Alice A."));
-    assert_eq!(profile.uniffi_nip05().as_deref(), Some("_@f7z.io"));
+    assert_eq!(profile.uniffi_name_to_show().as_deref(), Some("Alice"));
+    assert_eq!(
+        profile.uniffi_picture().as_deref(),
+        Some("https://example.test/alice.png")
+    );
     assert_eq!(profile.uniffi_about(), None);
     assert!(other.snapshot().is_none());
 }

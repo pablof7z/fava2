@@ -13,15 +13,17 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
-use fava_event_builder::Publishable;
+use fava_event_builder::{EventBuilder, Publishable};
 use fava_event_store::{AnyEventCache, EventCache};
-use fava_primitives::{Coordinate, EventId, PublicKey, RelayUrl, Timestamp};
+use fava_primitives::{Coordinate, Event, EventId, PublicKey, RelayUrl, Timestamp};
 use fava_publications::{
     AnyPublicationStore, PublicationId, PublicationState, PublicationStore, PublishError,
     StoreFailure,
 };
+use fava_relay::Relay;
 use fava_relay_pools::FavaRelayPoolsBuilder;
 use fava_scope::Session;
+use fava_signer::SignError;
 pub use fava_subscriptions::uniffi::{LiveBackfill, LiveRelayRequests};
 
 use crate::filter::FieldValue;
@@ -191,6 +193,12 @@ impl Fava {
         LiveOpenRequests::new(self.pool().open_requests().map(|open| *open as u64))
     }
 
+    /// The pooled relay for this URL and the current account. Opens no socket.
+    #[uniffi::method(name = "relay")]
+    fn uniffi_relay(&self, url: RelayUrl) -> Arc<Relay> {
+        Arc::new(self.pool().relay(url, *self.current_pubkey().snapshot()))
+    }
+
     /// Checks every pooled relay connection after system wake or network change:
     /// `fava.pool().check_connections()`.
     #[uniffi::method(name = "checkConnections")]
@@ -209,6 +217,15 @@ impl Fava {
     #[uniffi::method(name = "publish")]
     fn uniffi_publish(&self, event: Publishable) -> Arc<PublishBuilder> {
         Arc::new(self.publish(event))
+    }
+
+    /// Signs a draft with the logged-in session without publishing it.
+    #[uniffi::method(name = "sign")]
+    async fn uniffi_sign(&self, draft: &Arc<EventBuilder>) -> Result<Arc<Event>, Arc<SignError>> {
+        self.sign(EventBuilder::clone(draft))
+            .await
+            .map(Arc::new)
+            .map_err(Arc::new)
     }
 
     /// The current state of a publication, by its id.
