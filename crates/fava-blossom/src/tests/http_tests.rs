@@ -107,6 +107,30 @@ async fn upload_bytes_verifies_headers_auth_and_accepts_200_and_201() {
 }
 
 #[tokio::test]
+async fn upload_rejects_descriptor_for_different_blob() {
+    let fava = test_fava();
+    fava.log_in(Arc::new(LocalSigner::generate()));
+    let payload = Bytes::from_static(b"attachment from the composer");
+    let server = spawn_http_server(|req| async move {
+        let wrong_hash = BlobHash::sha256(b"a different blob");
+        let host = req.header("host").unwrap();
+        let origin = ServerUrl::parse(&format!("http://{host}")).unwrap();
+        let descriptor = descriptor_json(&origin, wrong_hash, req.body.len(), None);
+        HttpResponse::new(200, "OK", descriptor).header("Content-Type", "application/json")
+    })
+    .await;
+
+    let result = fava
+        .blossom_upload(server.url.clone(), UploadSource::bytes(payload))
+        .send()
+        .await;
+    assert!(
+        matches!(&result, Err(BlossomError::InvalidResponse { server: rejected, .. }) if rejected == &server.url),
+        "expected rejection of a mismatched descriptor, got {result:?}"
+    );
+}
+
+#[tokio::test]
 async fn upload_large_file_streams_in_chunks_with_progress_and_integrity() {
     let fava = test_fava();
     let signer: Arc<dyn Signer> = Arc::new(LocalSigner::generate());

@@ -261,12 +261,23 @@ impl UploadBuilder {
                 }
             })?;
 
-        serde_json::from_slice::<BlobDescriptor>(&body_bytes).map_err(|error| {
-            BlossomError::InvalidResponse {
+        let descriptor =
+            serde_json::from_slice::<BlobDescriptor>(&body_bytes).map_err(|error| {
+                BlossomError::InvalidResponse {
+                    server: self.server.clone(),
+                    message: error.to_string(),
+                }
+            })?;
+        if descriptor.sha256 != sha256 {
+            return Err(BlossomError::InvalidResponse {
                 server: self.server,
-                message: error.to_string(),
-            }
-        })
+                message: format!(
+                    "upload descriptor SHA-256 mismatch (expected {sha256}, got {})",
+                    descriptor.sha256
+                ),
+            });
+        }
+        Ok(descriptor)
     }
 }
 
