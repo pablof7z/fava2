@@ -1,4 +1,4 @@
-//! The Swift projection of relay-bound group reads, posts and join requests.
+//! The Swift projection of relay-bound group reads, management and saved lists.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -10,8 +10,11 @@ use fava_primitives::{Event, EventId, ParseError, PublicKey, RelayUrl};
 
 use crate::{
     SimpleGroup, SimpleGroupAdmin, SimpleGroupAdmins, SimpleGroupMembers, SimpleGroupMetadata,
-    SimpleGroupPublish,
+    SimpleGroupMetadataEdit, SimpleGroupPin, SimpleGroupPublish, simple_group_chat_parent,
+    simple_group_directory,
 };
+
+mod saved_list;
 
 fava_uniffi::live!(
     /// A group's metadata on one relay, `nil` until matching metadata is known.
@@ -27,6 +30,18 @@ fava_uniffi::live!(
     /// A group's members on one relay, `nil` until a matching event is known.
     pub(crate) LiveSimpleGroupMembers, Option<SimpleGroupMembers>
 );
+
+/// The selected relay's typed directory source. Read it through `Feed` and decode metadata with
+/// `SimpleGroupMetadata.fromEvent`. The limit bounds the initial page.
+#[fava_uniffi::export(name = "simpleGroupsOn")]
+fn uniffi_simple_groups_on(fava: &Arc<Fava>, relay: RelayUrl, limit: u64) -> Arc<SubscribeBuilder> {
+    Arc::new(simple_group_directory(fava, relay, Some(limit as usize)))
+}
+
+#[fava_uniffi::export(name = "simpleGroupChatParent")]
+fn uniffi_simple_group_chat_parent(event: &Arc<Event>) -> Option<EventId> {
+    simple_group_chat_parent(event)
+}
 
 /// Projects a per-relay lazy state query (`LatestQuery<T>`) and its started handle
 /// (`LatestSubscription<T>`).
@@ -248,6 +263,127 @@ impl SimpleGroup {
     #[uniffi::method(name = "joinRequest")]
     fn uniffi_join_request(&self, code: Option<String>) -> Arc<EventBuilder> {
         Arc::new(self.join_request(code.as_deref()))
+    }
+
+    #[uniffi::method(name = "chat")]
+    fn uniffi_chat(&self) -> Arc<EventBuilder> {
+        Arc::new(self.chat())
+    }
+
+    #[uniffi::method(name = "chatReply")]
+    fn uniffi_chat_reply(&self, target: &Arc<Event>) -> Arc<EventBuilder> {
+        Arc::new(self.chat_reply(target))
+    }
+
+    #[uniffi::method(name = "leaveRequest")]
+    fn uniffi_leave_request(&self) -> Arc<EventBuilder> {
+        Arc::new(self.leave_request())
+    }
+
+    #[uniffi::method(name = "putUser")]
+    fn uniffi_put_user(&self, user: PublicKey, roles: Vec<String>) -> Arc<EventBuilder> {
+        Arc::new(self.put_user(user, roles))
+    }
+
+    #[uniffi::method(name = "removeUser")]
+    fn uniffi_remove_user(&self, user: PublicKey) -> Arc<EventBuilder> {
+        Arc::new(self.remove_user(user))
+    }
+
+    #[uniffi::method(name = "editMetadata")]
+    fn uniffi_edit_metadata(
+        &self,
+        current: Option<Arc<SimpleGroupMetadata>>,
+    ) -> Arc<SimpleGroupMetadataEdit> {
+        Arc::new(self.edit_metadata(current.as_deref()))
+    }
+
+    #[uniffi::method(name = "deleteEvent")]
+    fn uniffi_delete_event(&self, id: EventId) -> Arc<EventBuilder> {
+        Arc::new(self.delete_event(id))
+    }
+
+    #[uniffi::method(name = "createGroup")]
+    fn uniffi_create_group(&self) -> Arc<EventBuilder> {
+        Arc::new(self.create_group())
+    }
+
+    #[uniffi::method(name = "deleteGroup")]
+    fn uniffi_delete_group(&self) -> Arc<EventBuilder> {
+        Arc::new(self.delete_group())
+    }
+
+    #[uniffi::method(name = "createInvite")]
+    fn uniffi_create_invite(&self, code: String) -> Arc<EventBuilder> {
+        Arc::new(self.create_invite(code))
+    }
+
+    #[uniffi::method(name = "updatePinList")]
+    fn uniffi_update_pin_list(&self, pins: Vec<SimpleGroupPin>) -> Arc<EventBuilder> {
+        Arc::new(self.update_pin_list(pins))
+    }
+}
+
+#[fava_uniffi::export]
+impl SimpleGroupMetadataEdit {
+    #[uniffi::method(name = "name")]
+    fn uniffi_name(&self, value: Option<String>) -> Arc<Self> {
+        Arc::new(self.clone().name(value))
+    }
+
+    #[uniffi::method(name = "picture")]
+    fn uniffi_picture(&self, value: Option<String>) -> Arc<Self> {
+        Arc::new(self.clone().picture(value))
+    }
+
+    #[uniffi::method(name = "banner")]
+    fn uniffi_banner(&self, value: Option<String>) -> Arc<Self> {
+        Arc::new(self.clone().banner(value))
+    }
+
+    #[uniffi::method(name = "about")]
+    fn uniffi_about(&self, value: Option<String>) -> Arc<Self> {
+        Arc::new(self.clone().about(value))
+    }
+
+    #[uniffi::method(name = "privateGroup")]
+    fn uniffi_private(&self, value: bool) -> Arc<Self> {
+        Arc::new(self.clone().private(value))
+    }
+
+    #[uniffi::method(name = "restricted")]
+    fn uniffi_restricted(&self, value: bool) -> Arc<Self> {
+        Arc::new(self.clone().restricted(value))
+    }
+
+    #[uniffi::method(name = "hidden")]
+    fn uniffi_hidden(&self, value: bool) -> Arc<Self> {
+        Arc::new(self.clone().hidden(value))
+    }
+
+    #[uniffi::method(name = "closed")]
+    fn uniffi_closed(&self, value: bool) -> Arc<Self> {
+        Arc::new(self.clone().closed(value))
+    }
+
+    #[uniffi::method(name = "livekit")]
+    fn uniffi_livekit(&self, value: bool) -> Arc<Self> {
+        Arc::new(self.clone().livekit(value))
+    }
+
+    #[uniffi::method(name = "supportedKinds")]
+    fn uniffi_supported_kinds(&self, value: Option<Vec<u16>>) -> Arc<Self> {
+        Arc::new(self.clone().supported_kinds(value))
+    }
+
+    #[uniffi::method(name = "parent")]
+    fn uniffi_parent(&self, value: Option<String>) -> Arc<Self> {
+        Arc::new(self.clone().parent(value))
+    }
+
+    #[uniffi::method(name = "draft")]
+    fn uniffi_draft(&self) -> Arc<EventBuilder> {
+        Arc::new(EventBuilder::from(self.clone()))
     }
 }
 

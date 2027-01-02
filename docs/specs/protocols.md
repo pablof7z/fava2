@@ -1271,6 +1271,19 @@ This explicitly selects OR across the requested relationships, rather than requi
   `fava_nip51::List` in its own type, sets its kind and writes its rows as `add_item` and
   `remove_item` calls ([fava-nip51](nip51.md) A11). `fava-follows` is such a crate: `FollowList`
   (A5).
+- A30. The 29er Next consumer reads the selected relay's directory through a paged
+  `fava-feed` source supplied by `fava-simple-groups`. A directory row's parent comes from
+  one nonempty parent tag that does not name the row itself. `fava-simple-groups` owns the
+  decoder, and the app decides where to present the row in its tree.
+- A31. `fava-simple-groups` provides a fresh edit-time read for account kind-10009 lists.
+  An absent list is an empty edit base only after a complete backfill. Public edits preserve
+  unknown rows and encrypted content and the draft advances the observed timestamp even within
+  the same second. The read and publish are separate operations, so outside changes may still
+  win or be replaced as in A29. Local relay browsing is independent of the account write.
+- A32. `fava-simple-groups` builds group chat drafts and replies that stay kind 9 and carries
+  the parent's event id and author in the group chat convention used by 29er Next. The group
+  handle supplies its group id and selected relay. The app supplies message text and user intent.
+  The reply convention here does not replace generic Nostr quote handling.
 
 ## Design
 

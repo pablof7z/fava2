@@ -316,3 +316,23 @@ content.
 
 A `List` is an event draft and takes the ordinary draft setters. Its edits use the supplied
 list; choose the newest known version when preparing a publication.
+
+## Swift
+
+Browse a selected relay with `Feed(subscriptions: [simpleGroupsOn(fava, relay, 50)])`. Render
+the feed's positions and read each event through `SimpleGroupMetadata.fromEvent(_:)`.
+`metadata.parent()` has a value only for one nonempty parent different from the group's own ID.
+In a room, `group.chat()` and `group.chatReply(parentEvent)` give kind-9 drafts to publish
+through `group.publish(fava, draft)`. The reply carries the parent event and its author.
+
+`savedSimpleGroupList(fava, author)` observes the account's latest list. `entries()` returns
+saved groups with their optional list names and `relays()` gives favorite relay choices.
+To edit, start `savedSimpleGroupListForEdit(fava, author)` and wait for its `backfill()` to
+report `.complete`. Then take `live().snapshot()`, or use `SimpleGroupList()` when it is
+absent. `addGroup`, `removeGroup`, `addRelay` and `removeRelay` return edited copies.
+The draft sets a timestamp newer than its observed list and preserves unrelated rows and
+encrypted content. Publish it through the ordinary account publisher.
+
+Group management uses `putUser`, `removeUser`, `editMetadata`, `deleteEvent`,
+`createGroup`, `deleteGroup`, `createInvite`, `updatePinList`, `joinRequest` and
+`leaveRequest`, with the same group publication handle as chat.

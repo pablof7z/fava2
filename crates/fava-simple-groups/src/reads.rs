@@ -178,9 +178,22 @@ pub fn simple_groups_on(
     fava: &Fava,
     relay: RelayUrl,
 ) -> LiveQuery<(PublicKey, SimpleGroupMetadata)> {
-    fava.subscribe(Filter::new().kinds(KIND_SIMPLE_GROUP_METADATA))
-        .only_on_relays([relay])
-        .flat_map(|event| {
-            SimpleGroupMetadata::from_event(event).map(|metadata| (event.pubkey, metadata))
-        })
+    simple_group_directory(fava, relay, None).flat_map(|event| {
+        SimpleGroupMetadata::from_event(event).map(|metadata| (event.pubkey, metadata))
+    })
+}
+
+/// A relay-wide metadata source for a paged feed; decode each event with
+/// [`SimpleGroupMetadata::from_event`]. Only the selected relay is asked and admitted.
+pub fn simple_group_directory(
+    fava: &Fava,
+    relay: RelayUrl,
+    limit: Option<usize>,
+) -> SubscribeBuilder {
+    let filter = Filter::new().kinds(KIND_SIMPLE_GROUP_METADATA);
+    let filter = match limit {
+        Some(limit) => filter.limit(limit),
+        None => filter,
+    };
+    fava.subscribe(filter).only_on_relays([relay])
 }

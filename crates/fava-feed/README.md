@@ -194,6 +194,10 @@ the main actor's ordered array and the feed it follows: it applies each batch wi
 `insert(_:at:)` and assignment at the positions Rust gave, and never sorts, deduplicates, filters or
 searches. A Rust app sees none of it. See [Swift bindings](../../docs/specs/swift-bindings.md) A5.
 
+`feed.relays()` gives the same live read and paging progress. A row's `headAnswered` means
+that relay sent its initial EOSE, so an empty event list can show an empty state once that
+answer arrives. A row also carries the currently selected relay's status, page count and cursor.
+
 ```swift
 let rows = FeedRows(Feed(subscriptions: [fava.subscribe([filter])]))   // @MainActor @Observable
 // In body: List(rows.items) { row in ... row.event ... .onAppear { rows.appeared(row, pageSize: 100) } }

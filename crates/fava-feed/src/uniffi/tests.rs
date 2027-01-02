@@ -90,6 +90,35 @@ async fn a_listener_applying_the_steps_keeps_a_copy_equal_to_the_list() {
 }
 
 #[tokio::test]
+async fn empty_feed_reports_that_its_relay_answered() {
+    let harness = Harness::new();
+    let relay = harness.relay("a");
+    relay.silent(true);
+    let feed = Feed::uniffi_new(vec![Arc::new(
+        harness.on("a").subscribe(harness.alice_notes().limit(10)),
+    )]);
+    let relays = feed.uniffi_relays();
+    eventually("relay is waiting on its head request", || {
+        relays
+            .snapshot()
+            .first()
+            .is_some_and(|row| row.status == RelayStatus::Loading && !row.head_answered)
+    })
+    .await;
+
+    relay.silent(false);
+    relay.answer_held().await;
+    eventually("relay answered with no events", || {
+        relays
+            .snapshot()
+            .first()
+            .is_some_and(|row| row.head_answered && row.relay.as_str() == "wss://a.example")
+    })
+    .await;
+    assert!(feed.events().snapshot().is_empty());
+}
+
+#[tokio::test]
 async fn dropping_the_listening_releases_the_listener_and_the_feed() {
     let harness = Harness::new();
     harness.relay("a").store(harness.notes(&[10, 20]).await);

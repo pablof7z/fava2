@@ -7,6 +7,13 @@ use crate::{KIND_SIMPLE_GROUP_LIST, SimpleGroup};
 #[derive(Clone, Debug)]
 pub struct List(fava_nip51::List);
 
+/// A saved group and the optional display name on its list row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SavedSimpleGroup {
+    pub group: SimpleGroup,
+    pub name: Option<String>,
+}
+
 impl Default for List {
     fn default() -> Self {
         Self::new()
@@ -96,6 +103,20 @@ impl List {
     /// Public saved groups from the event's tags, one group per readable row.
     pub fn groups(&self) -> Vec<SimpleGroup> {
         self.0.tags().iter().filter_map(group_from_tag).collect()
+    }
+
+    /// Public saved group rows, including their list-specific display names.
+    pub fn entries(&self) -> Vec<SavedSimpleGroup> {
+        self.0
+            .tags()
+            .iter()
+            .filter_map(group_entry_from_tag)
+            .collect()
+    }
+
+    /// Whether this list has an encrypted content string.
+    pub fn has_private_content(&self) -> bool {
+        !self.0.content().is_empty()
     }
 
     /// Encrypted saved groups, or `None` when encrypted rows are unknown (undecrypted or
@@ -200,9 +221,15 @@ fn relay_from_tag(tag: &Tag) -> Option<RelayUrl> {
 }
 
 pub(crate) fn group_from_tag(tag: &Tag) -> Option<SimpleGroup> {
+    group_entry_from_tag(tag).map(|entry| entry.group)
+}
+
+fn group_entry_from_tag(tag: &Tag) -> Option<SavedSimpleGroup> {
     let row = tag.as_slice();
     if tag.kind() != "group" {
         return None;
     }
-    SimpleGroup::new(row.get(1)?.clone(), [row.get(2)?.as_str()]).ok()
+    let group = SimpleGroup::new(row.get(1)?.clone(), [row.get(2)?.as_str()]).ok()?;
+    let name = row.get(3).filter(|name| !name.is_empty()).cloned();
+    Some(SavedSimpleGroup { group, name })
 }

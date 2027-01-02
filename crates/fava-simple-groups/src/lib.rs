@@ -7,6 +7,7 @@ use fava_primitives::{
     Coordinate, Event, EventId, ParseError, PublicKey, RelayUrl, SingleLetterTag, Tag,
 };
 
+mod chat;
 mod composition;
 mod list;
 mod metadata;
@@ -18,10 +19,14 @@ mod uniffi;
 #[cfg(feature = "uniffi")]
 ::uniffi::setup_scaffolding!();
 
+pub use chat::{KIND_SIMPLE_GROUP_CHAT, simple_group_chat_parent};
 pub use composition::{SimpleGroupQueries, simple_groups_admined_by, simple_groups_membered_by};
-pub use list::List;
+pub use list::{List, SavedSimpleGroup};
 pub use metadata::{SimpleGroupMetadata, SimpleGroupMetadataEdit};
-pub use reads::{SimpleGroupAdmin, SimpleGroupAdmins, SimpleGroupMembers, simple_groups_on};
+pub use reads::{
+    SimpleGroupAdmin, SimpleGroupAdmins, SimpleGroupMembers, simple_group_directory,
+    simple_groups_on,
+};
 
 /// Adds or updates a simple group's user and roles.
 pub const KIND_SIMPLE_GROUP_PUT_USER: u16 = 9000;
@@ -290,6 +295,7 @@ fn publish_groups<'a>(
 
 /// A pin identifying a regular event or an addressable event.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
 pub enum SimpleGroupPin {
     Event(EventId),
     Coordinate(Coordinate),

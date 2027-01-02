@@ -43,6 +43,7 @@ pub struct RelayPaging {
 
 /// What a relay is doing for a source, as far as paging goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Enum))]
 pub enum RelayStatus {
     /// No connection to the relay is open.
     NotConnected,

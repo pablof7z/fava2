@@ -3,6 +3,7 @@ import FavaGenerated
 extension LiveSimpleGroupMetadata: LiveSource {}
 extension LiveSimpleGroupAdmins: LiveSource {}
 extension LiveSimpleGroupMembers: LiveSource {}
+extension LiveSimpleGroupList: LiveSource {}
 
 extension SimpleGroupAdmin: Equatable, Hashable {
     public static func == (lhs: SimpleGroupAdmin, rhs: SimpleGroupAdmin) -> Bool {

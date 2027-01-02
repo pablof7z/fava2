@@ -30,7 +30,7 @@ fn row(values: &[&str]) -> Tag {
     Tag::parse(values.iter().copied()).unwrap()
 }
 
-fn fava(transport: &MockTransport) -> Fava {
+pub(super) fn fava(transport: &MockTransport) -> Fava {
     Fava::builder(
         MemoryPublicationStore::new(),
         Arc::new(fava_event_store::EventStore::new(
@@ -61,6 +61,49 @@ fn construction_delegates_urls_and_keeps_supplied_id_order_and_duplicates() {
     assert!(SimpleGroup::new("", ["wss://a.example"]).is_err());
     assert!(SimpleGroup::new("pizza", [] as [&str; 0]).is_err());
     assert!(SimpleGroup::new("pizza", ["https://a.example"]).is_err());
+}
+
+#[test]
+fn group_chat_reply_round_trips_the_parent_and_keeps_the_message_in_the_room() {
+    let group = group();
+    let parent = event(group.chat().set_content("Parent"));
+    let reply = event(group.chat_reply(&parent).set_content("Reply"));
+
+    assert_eq!(reply.kind, KIND_SIMPLE_GROUP_CHAT);
+    assert_eq!(reply.content, "Reply");
+    assert_eq!(
+        reply.tags.as_slice(),
+        [
+            row(&["h", "pizza"]),
+            row(&[
+                "e",
+                &parent.id.to_hex(),
+                "wss://pizza.example",
+                &parent.pubkey.to_hex(),
+            ]),
+            row(&["p", &parent.pubkey.to_hex()]),
+        ],
+    );
+    assert_eq!(simple_group_chat_parent(&reply), Some(parent.id));
+    assert_eq!(simple_group_chat_parent(&parent), None);
+}
+
+#[test]
+fn conflicting_or_self_parent_rows_do_not_create_a_directory_edge() {
+    for parents in [
+        vec![row(&["parent", "food"]), row(&["parent", "town"])],
+        vec![row(&["parent", "pizza"])],
+    ] {
+        let metadata = event(
+            EventBuilder::new()
+                .kind(KIND_SIMPLE_GROUP_METADATA)
+                .tag(row(&["d", "pizza"]))
+                .add_tags(parents.clone()),
+        );
+        let decoded = SimpleGroupMetadata::from_event(&metadata).unwrap();
+        assert_eq!(decoded.parent, None);
+        assert_eq!(&decoded.tags[1..], parents.as_slice());
+    }
 }
 
 #[tokio::test]

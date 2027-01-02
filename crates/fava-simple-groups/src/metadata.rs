@@ -42,6 +42,16 @@ impl SimpleGroupMetadata {
         };
         let flag = |name: &str| event.tags.iter().any(|tag| tag.kind() == name);
         let id = text("d").filter(|id| !id.is_empty())?;
+        let mut parents = event
+            .tags
+            .iter()
+            .filter(|tag| tag.kind() == "parent")
+            .filter_map(Tag::content)
+            .filter(|parent| !parent.is_empty());
+        let parent = parents
+            .next()
+            .filter(|parent| *parent != id && parents.next().is_none())
+            .map(str::to_owned);
         Some(Self {
             event_id: event.id,
             relay_pubkey: event.pubkey,
@@ -65,7 +75,7 @@ impl SimpleGroupMetadata {
                         .filter_map(|kind| kind.parse().ok())
                         .collect()
                 }),
-            parent: text("parent"),
+            parent,
             children: event
                 .tags
                 .iter()
@@ -80,6 +90,7 @@ impl SimpleGroupMetadata {
 
 /// A kind-9002 metadata edit; setters replace only their own rows.
 #[derive(Clone, Debug)]
+#[cfg_attr(feature = "uniffi", derive(::uniffi::Object))]
 pub struct SimpleGroupMetadataEdit(EventBuilder);
 
 impl SimpleGroupMetadataEdit {

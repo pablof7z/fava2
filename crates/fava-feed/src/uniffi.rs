@@ -9,10 +9,39 @@
 use std::sync::Arc;
 
 use fava::SubscribeBuilder;
-use fava_primitives::{Event, EventId, Timestamp};
+use fava_primitives::{Event, EventId, RelayUrl, Timestamp};
 use fava_uniffi::Listening;
 
-use crate::{Feed, FeedChange};
+use crate::{Feed, FeedChange, RelayPaging, RelayStatus};
+
+/// A feed source's current read and paging progress on one relay.
+#[derive(Clone, uniffi::Record)]
+struct FeedRelayPaging {
+    subscription: u64,
+    relay: RelayUrl,
+    head_answered: bool,
+    pages: u64,
+    cursor: Option<Timestamp>,
+    status: RelayStatus,
+}
+
+impl From<&RelayPaging> for FeedRelayPaging {
+    fn from(row: &RelayPaging) -> Self {
+        Self {
+            subscription: row.subscription as u64,
+            relay: row.relay.clone(),
+            head_answered: row.head_answered,
+            pages: row.pages as u64,
+            cursor: row.cursor,
+            status: row.status.clone(),
+        }
+    }
+}
+
+fava_uniffi::live!(
+    /// One progress row per source and relay, independent of how many events the feed holds.
+    LiveFeedRelays, clone Vec<FeedRelayPaging>
+);
 
 /// An event at a position of the list, with its id read once by Rust.
 #[derive(uniffi::Record)]
@@ -90,6 +119,15 @@ impl Feed {
     #[uniffi::method(name = "loadOlder")]
     fn uniffi_load_older(&self, count: u64) {
         self.load_older(count as usize);
+    }
+
+    /// Live read and paging progress for every source and selected relay.
+    #[uniffi::method(name = "relays")]
+    fn uniffi_relays(&self) -> Arc<LiveFeedRelays> {
+        LiveFeedRelays::new(
+            self.relays()
+                .map(|rows| rows.iter().map(Into::into).collect()),
+        )
     }
 
     /// The call a view makes when a row appears: `createdAt` is the row's, `pageSize` the count of

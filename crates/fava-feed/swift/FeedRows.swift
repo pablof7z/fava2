@@ -1,6 +1,8 @@
 import FavaGenerated
 import Observation
 
+extension LiveFeedRelays: LiveSource {}
+
 /// The feed's list as an ordered array of rows the main actor reads, and the feed itself.
 ///
 /// It is a copy of `fava-feed`'s order, kept by applying the feed's own steps (`FeedChange`) at
