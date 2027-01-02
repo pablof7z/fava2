@@ -1,7 +1,11 @@
 import FavaGenerated
 import Observation
 
-extension LiveFeedRelays: LiveSource {}
+extension LiveFeedRelays: LiveSource {
+    public func listen(_ listener: any LiveListener) -> Listening {
+        listen(listener: listener)
+    }
+}
 
 /// The feed's list as an ordered array of rows the main actor reads, and the feed itself.
 ///

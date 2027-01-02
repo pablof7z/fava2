@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use fava::uniffi::{LiveBackfill, LiveRelayRequests};
-use fava::{Fava, LatestQuery, LatestSubscription};
+use fava::{Backfill, Fava, LatestQuery, LatestSubscription};
 use fava_event_builder::EventBuilder;
 use fava_primitives::{Event, PublicKey, RelayUrl, Timestamp};
 
@@ -10,6 +10,19 @@ use crate::{KIND_SIMPLE_GROUP_LIST, List, SimpleGroup, simple_group_list};
 fava_uniffi::live!(
     /// The account's latest saved group list, `nil` until a matching list is known.
     pub(crate) LiveSimpleGroupList, Option<SimpleGroupList>
+);
+
+/// Whether the selected relays supplied an edit base for an account list.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Enum)]
+pub(crate) enum SimpleGroupListEditStatus {
+    Pending,
+    Ready,
+    Failed { message: String },
+}
+
+fava_uniffi::live!(
+    /// Edit-time backfill and relay failures, live.
+    pub(crate) LiveSimpleGroupListEditStatus, clone SimpleGroupListEditStatus
 );
 
 /// One saved group row, which can carry its own display name.
@@ -151,6 +164,28 @@ impl SimpleGroupListEditRead {
         LiveBackfill::new(self.subscription.backfill())
     }
 
+    /// An edit may use the observed list once every selected relay has answered.
+    #[uniffi::method(name = "status")]
+    fn uniffi_status(&self) -> Arc<LiveSimpleGroupListEditStatus> {
+        LiveSimpleGroupListEditStatus::new(
+            self.subscription
+                .backfill()
+                .zip(&self.subscription.relay_errors())
+                .map(|(backfill, errors)| match **backfill {
+                    Backfill::Complete => SimpleGroupListEditStatus::Ready,
+                    Backfill::NoRelays => SimpleGroupListEditStatus::Failed {
+                        message: "no relay is available for the account list".into(),
+                    },
+                    Backfill::Pending => {
+                        match errors.iter().find_map(|error| error.message.clone()) {
+                            Some(message) => SimpleGroupListEditStatus::Failed { message },
+                            None => SimpleGroupListEditStatus::Pending,
+                        }
+                    }
+                }),
+        )
+    }
+
     #[uniffi::method(name = "requests")]
     fn uniffi_requests(&self) -> Arc<LiveRelayRequests> {
         LiveRelayRequests::new(self.subscription.requests())
@@ -178,7 +213,6 @@ fn uniffi_saved_simple_group_list_for_edit(
 mod tests {
     use std::time::Duration;
 
-    use fava::Backfill;
     use fava_primitives::Tag;
     use fava_relay::{ClientMessage, RelayMessage};
     use fava_test_support::TestAccount;
@@ -199,7 +233,9 @@ mod tests {
         );
         let mut backfill = read.subscription.backfill();
         let live = read.uniffi_live();
+        let status = read.uniffi_status();
         assert_eq!(*backfill.snapshot(), Backfill::Pending);
+        assert_eq!(status.snapshot(), SimpleGroupListEditStatus::Pending);
         assert!(live.snapshot().is_none());
 
         let timestamp = Timestamp::now();
@@ -246,6 +282,7 @@ mod tests {
         let observed = live
             .snapshot()
             .expect("EOSE follows the admitted list event");
+        assert_eq!(status.snapshot(), SimpleGroupListEditStatus::Ready);
         assert_eq!(observed.uniffi_entries()[0].name.as_deref(), Some("Pizza"));
         assert!(observed.uniffi_has_private_content());
         let updated = observed
@@ -256,5 +293,48 @@ mod tests {
         assert!(updated.created_at > timestamp);
         assert_eq!(updated.content, "opaque ciphertext");
         assert!(updated.tags.iter().any(|tag| tag.kind() == "x"));
+    }
+
+    #[tokio::test]
+    async fn relay_refusal_reports_an_unavailable_edit_base() {
+        let transport = MockTransport::new();
+        let relay = RelayUrl::parse("wss://groups.example").unwrap();
+        let mock = transport.relay(&relay);
+        mock.stepped(true);
+        let fava = crate::tests::fava(&transport);
+        let owner = TestAccount::new("account");
+        let read = SimpleGroupListEditRead::start(
+            SimpleGroupList::query(&fava, owner.public_key()).only_on_relays([relay]),
+        );
+        let mut status = read.uniffi_status().live.clone();
+        assert_eq!(*status.snapshot(), SimpleGroupListEditStatus::Pending);
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let session = mock.next_connect().await.accept();
+            let ClientMessage::Req {
+                subscription_id, ..
+            } = mock.next_write().await.finish()
+            else {
+                panic!("expected a REQ for the saved list");
+            };
+            session
+                .reply(RelayMessage::Closed {
+                    subscription_id,
+                    message: "restricted: account lists unavailable".into(),
+                })
+                .await;
+            while *status.snapshot() == SimpleGroupListEditStatus::Pending {
+                status.changed().await.unwrap();
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            *status.snapshot(),
+            SimpleGroupListEditStatus::Failed {
+                message: "restricted: account lists unavailable".into(),
+            }
+        );
+        assert!(read.uniffi_live().snapshot().is_none());
     }
 }
