@@ -175,6 +175,12 @@ impl Fava {
         self.log_out();
     }
 
+    /// Snapshots the active account so a multi-step operation can keep one author.
+    #[uniffi::method(name = "activeSession")]
+    fn uniffi_active_session(&self) -> Option<Arc<Session>> {
+        (*self.inner.session.snapshot()).clone().map(Arc::new)
+    }
+
     /// The logged-in key, live.
     #[uniffi::method(name = "currentPubkey")]
     fn uniffi_current_pubkey(&self) -> Arc<LiveCurrentPubkey> {

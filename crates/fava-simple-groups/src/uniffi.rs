@@ -10,8 +10,7 @@ use fava_primitives::{Event, EventId, ParseError, PublicKey, RelayUrl};
 
 use crate::{
     SimpleGroup, SimpleGroupAdmin, SimpleGroupAdmins, SimpleGroupMembers, SimpleGroupMetadata,
-    SimpleGroupMetadataEdit, SimpleGroupPin, SimpleGroupPublish, simple_group_chat_parent,
-    simple_group_directory,
+    SimpleGroupMetadataEdit, SimpleGroupPin, SimpleGroupPublish, simple_group_directory,
 };
 
 mod saved_list;
@@ -36,11 +35,6 @@ fava_uniffi::live!(
 #[fava_uniffi::export(name = "simpleGroupsOn")]
 fn uniffi_simple_groups_on(fava: &Arc<Fava>, relay: RelayUrl, limit: u64) -> Arc<SubscribeBuilder> {
     Arc::new(simple_group_directory(fava, relay, Some(limit as usize)))
-}
-
-#[fava_uniffi::export(name = "simpleGroupChatParent")]
-fn uniffi_simple_group_chat_parent(event: &Arc<Event>) -> Option<EventId> {
-    simple_group_chat_parent(event)
 }
 
 /// Projects a per-relay lazy state query (`LatestQuery<T>`) and its started handle
@@ -263,16 +257,6 @@ impl SimpleGroup {
     #[uniffi::method(name = "joinRequest")]
     fn uniffi_join_request(&self, code: Option<String>) -> Arc<EventBuilder> {
         Arc::new(self.join_request(code.as_deref()))
-    }
-
-    #[uniffi::method(name = "chat")]
-    fn uniffi_chat(&self) -> Arc<EventBuilder> {
-        Arc::new(self.chat())
-    }
-
-    #[uniffi::method(name = "chatReply")]
-    fn uniffi_chat_reply(&self, target: &Arc<Event>) -> Arc<EventBuilder> {
-        Arc::new(self.chat_reply(target))
     }
 
     #[uniffi::method(name = "leaveRequest")]

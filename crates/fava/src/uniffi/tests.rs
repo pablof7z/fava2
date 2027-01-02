@@ -16,6 +16,24 @@ async fn next<T>(received: &mut mpsc::UnboundedReceiver<T>) -> T {
         .expect("the sender lives")
 }
 
+#[test]
+fn a_projected_session_snapshot_keeps_its_account_after_a_switch() {
+    let fava = quiet_fava();
+    let alice = TestAccount::new("alice");
+    let bob = TestAccount::new("bob");
+    assert!(fava.uniffi_active_session().is_none());
+
+    fava.log_in(alice.signer());
+    let alice_session = fava.uniffi_active_session().unwrap();
+    fava.log_in(bob.signer());
+
+    assert_eq!(alice_session.public_key(), alice.public_key());
+    assert_eq!(
+        fava.uniffi_active_session().unwrap().public_key(),
+        bob.public_key()
+    );
+}
+
 #[tokio::test]
 async fn the_projected_signing_operation_uses_the_logged_in_session_without_publishing() {
     let fava = quiet_fava();

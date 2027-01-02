@@ -1280,10 +1280,9 @@ This explicitly selects OR across the requested relationships, rather than requi
   unknown rows and encrypted content and the draft advances the observed timestamp even within
   the same second. The read and publish are separate operations, so outside changes may still
   win or be replaced as in A29. Local relay browsing is independent of the account write.
-- A32. `fava-simple-groups` builds group chat drafts and replies that stay kind 9 and carries
-  the parent's event id and author in the group chat convention used by 29er Next. The group
-  handle supplies its group id and selected relay. The app supplies message text and user intent.
-  The reply convention here does not replace generic Nostr quote handling.
+- A32. Room clients choose the message kind and build its content and references with
+  `fava-event-builder`. `fava-simple-groups` supplies the group tag and delivery relays through
+  the same publication builder for every event kind.
 
 ## Design
 

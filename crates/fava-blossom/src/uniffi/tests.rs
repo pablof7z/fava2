@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use fava_event_builder::Publishable;
+use fava_primitives::RelayUrl;
 use fava_publications::{PublicationRecord, PublicationStore, StoreFailure};
 use fava_test_support::TestAccount;
 use fava_transport_mock::MockTransport;
@@ -47,6 +48,7 @@ async fn server_list_projection_edits_and_live_servers_track_published_kind_1006
 
     let builder = list.uniffi_to_event_builder();
     fava.publish(Publishable::Builder((*builder).clone()))
+        .only_on_relays([RelayUrl::parse("wss://relay.example").unwrap()])
         .start()
         .unwrap();
 

@@ -10,6 +10,10 @@ Sections match the files in `docs/specs/`, where each entry's words are quoted w
 
   > Fix the missing APIs in fava2 itself, then finish the 29er Next port. Remove NMP entirely so the two libraries don’t need to coexist, and verify the app on iPhone and Mac. Use poteto mode and goal
 
+  The user followed up:
+
+  > Ensure that the work particularly the work done on fava2 is interrogated via pstack to ensure it’s properly done and narrow enough and cohesive with the rest of the design and idiomatic, etc
+
   Codex session `01a2d6e2-6e67-7f12-a7ef-d962941d5351`.
 
 - On 2026-10-25, about the external `nostr` crate (pinned `=0.45.3`), the user decided that fava2

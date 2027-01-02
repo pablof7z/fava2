@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use fava::Fava;
+use fava::{Fava, Session};
 use fava_event_builder::EventBuilder;
 use fava_primitives::{Event, ParseError, PublicKey, Timestamp};
 use fava_signer::{AnySigner, Signer};
@@ -230,7 +230,7 @@ async fn uniffi_blossom_upload_bytes(
     server: ServerUrl,
     bytes: Vec<u8>,
     content_type: Option<String>,
-    signer: Option<Arc<dyn AnySigner>>,
+    session: Option<Arc<Session>>,
     on_progress: Option<Arc<dyn ProgressListener>>,
     cancel: Arc<TransferCancel>,
 ) -> Result<BlobDescriptor, BlossomError> {
@@ -240,9 +240,8 @@ async fn uniffi_blossom_upload_bytes(
     if let Some(content_type) = content_type {
         builder = builder.content_type(content_type);
     }
-    if let Some(signer) = signer {
-        let signer: Arc<dyn Signer> = signer;
-        builder = builder.with_session(signer);
+    if let Some(session) = session {
+        builder = builder.with_session(Session::clone(&session));
     }
     if let Some(listener) = on_progress {
         builder = builder.on_progress(move |progress| listener.on_progress(progress));

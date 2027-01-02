@@ -115,17 +115,37 @@ extension Fava {
         signer: AnySigner? = nil,
         onProgress: (@Sendable (TransferProgress) -> Void)? = nil
     ) async throws -> BlobDescriptor {
+        try await uploadBlossomBytes(
+            to: server, data: data, contentType: contentType,
+            session: signer.map { Session.signer(signer: $0) }, onProgress: onProgress
+        )
+    }
+
+    /// Uploads bytes using the account captured for a multi-step operation.
+    public func blossomUpload(
+        to server: ServerUrl,
+        data: Data,
+        contentType: String? = nil,
+        as session: Session,
+        onProgress: (@Sendable (TransferProgress) -> Void)? = nil
+    ) async throws -> BlobDescriptor {
+        try await uploadBlossomBytes(
+            to: server, data: data, contentType: contentType, session: session, onProgress: onProgress
+        )
+    }
+
+    private func uploadBlossomBytes(
+        to server: ServerUrl,
+        data: Data,
+        contentType: String?,
+        session: Session?,
+        onProgress: (@Sendable (TransferProgress) -> Void)?
+    ) async throws -> BlobDescriptor {
         let cancel = TransferCancel()
         let listener = onProgress.map(ClosureProgressListener.init)
         return try await withTaskCancellationHandler {
             try await packageBlossomUploadBytes(
-                self,
-                server,
-                data,
-                contentType,
-                signer,
-                listener,
-                cancel
+                self, server, data, contentType, session, listener, cancel
             )
         } onCancel: {
             cancel.cancel()

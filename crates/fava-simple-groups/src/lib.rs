@@ -7,7 +7,6 @@ use fava_primitives::{
     Coordinate, Event, EventId, ParseError, PublicKey, RelayUrl, SingleLetterTag, Tag,
 };
 
-mod chat;
 mod composition;
 mod list;
 mod metadata;
@@ -19,7 +18,6 @@ mod uniffi;
 #[cfg(feature = "uniffi")]
 ::uniffi::setup_scaffolding!();
 
-pub use chat::{KIND_SIMPLE_GROUP_CHAT, simple_group_chat_parent};
 pub use composition::{SimpleGroupQueries, simple_groups_admined_by, simple_groups_membered_by};
 pub use list::{List, SavedSimpleGroup};
 pub use metadata::{SimpleGroupMetadata, SimpleGroupMetadataEdit};

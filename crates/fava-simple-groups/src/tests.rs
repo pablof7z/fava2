@@ -64,31 +64,6 @@ fn construction_delegates_urls_and_keeps_supplied_id_order_and_duplicates() {
 }
 
 #[test]
-fn group_chat_reply_round_trips_the_parent_and_keeps_the_message_in_the_room() {
-    let group = group();
-    let parent = event(group.chat().set_content("Parent"));
-    let reply = event(group.chat_reply(&parent).set_content("Reply"));
-
-    assert_eq!(reply.kind, KIND_SIMPLE_GROUP_CHAT);
-    assert_eq!(reply.content, "Reply");
-    assert_eq!(
-        reply.tags.as_slice(),
-        [
-            row(&["h", "pizza"]),
-            row(&[
-                "e",
-                &parent.id.to_hex(),
-                "wss://pizza.example",
-                &parent.pubkey.to_hex(),
-            ]),
-            row(&["p", &parent.pubkey.to_hex()]),
-        ],
-    );
-    assert_eq!(simple_group_chat_parent(&reply), Some(parent.id));
-    assert_eq!(simple_group_chat_parent(&parent), None);
-}
-
-#[test]
 fn conflicting_or_self_parent_rows_do_not_create_a_directory_edge() {
     for parents in [
         vec![row(&["parent", "food"]), row(&["parent", "town"])],
